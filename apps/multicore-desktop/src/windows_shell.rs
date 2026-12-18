@@ -1,38 +1,53 @@
 use crate::preferences::WindowBounds;
 
 pub const MIN_WIDTH: u32 = 700;
-pub const MIN_HEIGHT: u32 = 620;
-pub const DEFAULT_WIDTH: u32 = 840;
-pub const DEFAULT_HEIGHT: u32 = 720;
+pub const MIN_HEIGHT: u32 = 560;
+pub const DEFAULT_WIDTH: u32 = 1000;
+pub const DEFAULT_HEIGHT: u32 = 620;
 
 const REACHABLE_TITLE_BAR: i64 = 64;
 
 #[cfg(target_os = "windows")]
-pub fn apply_tray_popup_native_rounding(window: &slint::winit_030::winit::window::Window) {
+pub fn apply_native_rounding(
+    window: &slint::winit_030::winit::window::Window,
+    main_window: bool,
+) -> bool {
+    use slint::winit_030::winit::platform::windows::WindowExtWindows;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
 
     let Ok(window_handle) = window.window_handle() else {
-        return;
+        return false;
     };
     let RawWindowHandle::Win32(win32) = window_handle.as_raw() else {
-        return;
+        return false;
     };
+    if main_window {
+        // Also cover backends selected via SLINT_BACKEND, which bypass the creation hook.
+        window.set_transparent(false);
+        window.set_undecorated_shadow(true);
+    }
     let preference = DWMWCP_ROUND;
-    unsafe {
-        let _ = DwmSetWindowAttribute(
+    let result = unsafe {
+        DwmSetWindowAttribute(
             win32.hwnd.get() as _,
             DWMWA_WINDOW_CORNER_PREFERENCE as u32,
             (&preference as *const i32).cast(),
             std::mem::size_of_val(&preference) as u32,
-        );
-    }
+        )
+    };
+    result >= 0
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn apply_tray_popup_native_rounding(_window: &slint::winit_030::winit::window::Window) {}
+pub fn apply_native_rounding(
+    _window: &slint::winit_030::winit::window::Window,
+    _main_window: bool,
+) -> bool {
+    false
+}
 
 /// Moves and resizes the tray popup in one step, so the corner at the tray does
 /// not jitter while an opposite edge is dragged.
@@ -323,8 +338,9 @@ pub struct PhysicalRect {
     pub height: u32,
 }
 
-/// Tray popup bounds in logical pixels: the approved default is the minimum.
-pub const TRAY_POPUP_MIN: (u32, u32) = (304, 460);
+/// Tray popup bounds in logical pixels. A short work area uses the scrollable layout.
+pub const TRAY_POPUP_DEFAULT: (u32, u32) = (288, 480);
+pub const TRAY_POPUP_MIN: (u32, u32) = (288, 300);
 pub const TRAY_POPUP_MAX: (u32, u32) = (520, 900);
 
 /// The popup's physical size for a logical one: within its limits and the work
@@ -338,7 +354,7 @@ pub fn tray_popup_size(
     let scale = |value: u32| (u64::from(value) * u64::from(scale_milli.max(500)) / 1000) as u32;
     let fit = |value: u32, min: u32, max: u32, room: Option<u32>| {
         let max = room.map_or(scale(max), |room| scale(max).min(room.saturating_sub(GAP)));
-        scale(value.max(min)).min(max.max(scale(min)))
+        scale(value.max(min)).min(max.max(1))
     };
     (
         fit(
@@ -919,7 +935,7 @@ mod tests {
     fn tray_popup_size_respects_limits_scale_and_work_area() {
         let work = monitor(0, 0, 1_920, 1_040, true);
         assert_eq!(tray_popup_size((400, 640), 1_000, Some(&work)), (400, 640));
-        assert_eq!(tray_popup_size((100, 100), 1_000, Some(&work)), (304, 460));
+        assert_eq!(tray_popup_size((100, 100), 1_000, Some(&work)), (288, 300));
         assert_eq!(
             tray_popup_size((900, 2_000), 1_000, Some(&work)),
             (520, 900)
@@ -928,6 +944,15 @@ mod tests {
         let short = monitor(0, 0, 1_366, 728, true);
         assert_eq!(tray_popup_size((400, 900), 1_000, Some(&short)), (400, 708));
         assert_eq!(tray_popup_size((400, 640), 1_000, None), (400, 640));
+        let compact = monitor(-415, 0, 415, 440, false);
+        assert_eq!(
+            tray_popup_size(super::TRAY_POPUP_DEFAULT, 1_250, Some(&work)),
+            (360, 600)
+        );
+        assert_eq!(
+            tray_popup_size(super::TRAY_POPUP_DEFAULT, 1_500, Some(&compact)),
+            (395, 420)
+        );
     }
 
     #[test]
@@ -1203,8 +1228,8 @@ mod tests {
                 &[monitor(0, 0, 1_200, 900, true)],
             ),
             Some(WindowBounds {
-                x: 180,
-                y: 90,
+                x: 100,
+                y: 140,
                 width: DEFAULT_WIDTH,
                 height: DEFAULT_HEIGHT,
             })
@@ -1220,8 +1245,8 @@ mod tests {
                 &[monitor(-1_200, -900, 1_200, 900, true)],
             ),
             Some(WindowBounds {
-                x: -1_020,
-                y: -810,
+                x: -1_100,
+                y: -760,
                 width: DEFAULT_WIDTH,
                 height: DEFAULT_HEIGHT,
             })
@@ -1286,8 +1311,8 @@ mod tests {
                 ],
             ),
             Some(WindowBounds {
-                x: -1_220,
-                y: -110,
+                x: -1_300,
+                y: -60,
                 width: DEFAULT_WIDTH,
                 height: DEFAULT_HEIGHT,
             })
@@ -1308,7 +1333,7 @@ mod tests {
             ),
             Some(WindowBounds {
                 x: i32::MAX,
-                y: -361,
+                y: -311,
                 width: DEFAULT_WIDTH,
                 height: DEFAULT_HEIGHT,
             })

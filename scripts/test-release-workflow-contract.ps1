@@ -24,7 +24,12 @@ foreach ($token in @(
     'contents: read',
     'runs-on: windows-2022',
     'CARGO_BUILD_JOBS: 1',
-    'ref: ${{ inputs.tag }}',
+    'ref: ${{ github.sha }}',
+    '$env:GITHUB_REF -cne "refs/tags/$env:REQUESTED_TAG"',
+    '$tagCommit -cne $env:GITHUB_SHA',
+    'needs.prepare.outputs.inventory',
+    'test-windows-update-candidate.ps1',
+    'test-windows-update-offline.py',
     '-UpdateRepository Terrieggwp/terrieflow-client `',
     'TerrieFlow-Client-windows-x64.zip',
     'TerrieFlow-Client-Setup-x64.exe',
@@ -43,7 +48,7 @@ foreach ($token in @(
     'if: ${{ inputs.publish }}',
     'contents: write',
     '-Repository Terrieggwp/terrieflow-client `',
-    'Point release.txt at the published version'
+    'Require separate review of release.txt'
 )) {
     Assert-True ($workflow.Contains($token)) "release workflow is missing: $token"
 }
@@ -72,7 +77,7 @@ Assert-True ($skiaHash -ceq [string]$skiaPin.sha256) `
     'the durable repository-pinned Windows x64 Skia archive must match the manifest SHA-256'
 
 $publishIndex = $workflow.IndexOf('Publish release to official update channel', [StringComparison]::Ordinal)
-$channelIndex = $workflow.IndexOf('Point release.txt at the published version', [StringComparison]::Ordinal)
+$channelIndex = $workflow.IndexOf('Require separate review of release.txt', [StringComparison]::Ordinal)
 Assert-True ($publishIndex -ge 0 -and $channelIndex -gt $publishIndex) `
     'release.txt must only move after the GitHub release is published'
 
@@ -103,7 +108,19 @@ Assert-True (-not ([regex]::IsMatch($ci, '(?m)^  linux-packages:\s*$'))) `
     'normal CI must not create unsupported Linux release artifacts'
 Assert-True ($ci.Contains('test-release-workflow-contract.ps1')) 'normal CI must verify the release contract'
 
+Assert-True (-not $workflow.Contains('/contents/release.txt')) 'protected main requires a separate pointer PR'
+Assert-True (-not $publisher.Contains('-Method Delete')) 'never replace public assets'
+& (Join-Path $PSScriptRoot 'test-publish-github-release.ps1')
+
+if (-not $ExpectedVersion) {
+    $cargo = Get-Content -Raw -LiteralPath (Join-Path $root 'apps/multicore-desktop/Cargo.toml')
+    $ExpectedVersion = [regex]::Match($cargo, '(?m)^version = "([0-9.]+)"').Groups[1].Value
+    Assert-True ([bool]$ExpectedVersion) 'missing desktop version'
+}
 if ($ExpectedVersion) {
+    $lock = Get-Content -Raw -LiteralPath (Join-Path $root 'Cargo.lock')
+    Assert-True ($lock.Replace("`r","").Contains("name = `"multicore-desktop`"`nversion = `"$ExpectedVersion`"")) 'lockfile version mismatch'
+    Assert-True (Test-Path -LiteralPath (Join-Path $root "docs/release-notes-$ExpectedVersion.md")) 'missing versioned notes'
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $root 'apps\multicore-desktop\Cargo.toml')
     $installer = Get-Content -Raw -LiteralPath (Join-Path $root 'scripts\build-windows-installer.ps1')
     $ui = Get-Content -Raw -LiteralPath (Join-Path $root 'apps\multicore-desktop\ui\app.slint')

@@ -1,5 +1,8 @@
 # Remnawave → MultiCore
 
+> Справка для исходного проекта MultiCore. Номера версий ниже относятся к нему.
+> Первый выпуск TerrieFlow Desktop 1.0.0 рассчитан на Windows x64.
+
 Инструкция для тех, у кого подписки раздаёт [Remnawave](https://docs.rw). Нужны **MultiCore 1.0.1+** и Remnawave с Response Rules (v2.2+). Проверено на исходниках Remnawave backend v3.4.
 
 **Коротко:** один шаблон Mihomo, два Response Rules и, по желанию, кнопка на странице подписки. Ремну патчить не нужно.
@@ -98,8 +101,8 @@ MultiCore всегда отправляет `x-hwid`, `x-device-os`, `x-ver-os` 
 ```
 
 - **Иконки и цвета.** `svgIconKey` и `svgIconColor` замените на ключи и цвета, которые есть в `svgLibrary` вашего конфига.
-- **Ссылка на установщик.** `…/releases/latest/download/TerrieFlow-Client-Setup-x64.exe` всегда указывает на свежую версию.
-- **Linux.** Лучше ссылайтесь на [страницу релизов](https://github.com/Terrieggwp/terrieflow-client/releases/latest): в именах пакетов есть номер версии.
+- Перед размещением ссылки проверьте наличие `TerrieFlow-Client-Setup-x64.exe` и контрольных сумм на [странице выпусков TerrieFlow](https://github.com/Terrieggwp/terrieflow-client/releases). Пока выпусков нет, ссылка через `releases/latest/download` вернёт 404.
+- Пакеты Linux в выпуск 1.0.0 не входят.
 
 ## Проверка
 

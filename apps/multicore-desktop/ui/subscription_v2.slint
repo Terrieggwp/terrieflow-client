@@ -1,0 +1,58 @@
+import { Theme } from "theme.slint";
+
+export component SubscriptionBadge inherits Rectangle {
+    in property <string> label;
+    in property <string> tone;
+    width: badge-label.preferred-width + 14px;
+    height: 21px;
+    border-radius: 6px;
+    background: root.tone == "danger" ? Theme.error-background
+        : root.tone == "warning" ? Theme.warning-background
+        : root.tone == "success" ? Theme.success-background : Theme.track;
+    badge-label := Text {
+        text: root.label;
+        color: root.tone == "danger" ? Theme.error
+            : root.tone == "warning" ? Theme.warning
+            : root.tone == "success" ? Theme.success : Theme.text-muted;
+        font-size: 11px;
+        font-weight: Theme.weight-semibold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component SubscriptionMetric inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> detail;
+    in property <color> tint: Theme.text-primary;
+    in property <bool> mono;
+    in property <float> used: -1;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    spacing: 3px;
+    Text { text: root.label; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+    Text {
+        text: root.value == "" ? "—" : root.value;
+        color: root.tint;
+        font-family: root.mono ? Theme.mono-font-family : Theme.font-family;
+        font-size: 14px;
+        font-weight: Theme.weight-semibold;
+        overflow: elide;
+    }
+    if root.detail != "": Text { text: root.detail; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+    if root.used >= 0: Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+        Rectangle {
+            x: 0px;
+            width: parent.width * min(1, root.used);
+            height: parent.height;
+            border-radius: 2px;
+            background: root.tint == Theme.text-primary ? Theme.accent : root.tint;
+        }
+    }
+}

@@ -20,9 +20,9 @@ TerrieFlow Client — настольный клиент для подключе�
 
 ## Скачать
 
-Первый официальный beta-релиз поддерживает только **Windows 10/11 x64**.
+Целевая платформа первой публичной версии **1.0.0** — **Windows 10/11 x64**.
 
-[Скачать TerrieFlow Client для Windows x64](https://github.com/Terrieggwp/terrieflow-client/releases/latest/download/TerrieFlow-Client-Setup-x64.exe)
+Откройте [официальные выпуски](https://github.com/Terrieggwp/terrieflow-client/releases). Если список пуст, загрузка пока недоступна. После публикации выберите `TerrieFlow-Client-Setup-x64.exe`. Для перехода с внутренней 1.1.17 используйте [инструкцию по установке 1.0.0](docs/release-notes-1.0.0.md).
 
 Проверьте файл по `RELEASE-SHA256SUMS.txt` из того же релиза. Текущая beta-сборка пока не подписана сертификатом издателя, поэтому Windows SmartScreen может показать предупреждение. Не устанавливайте файл, если имя, источник или контрольная сумма отличаются.
 
@@ -37,7 +37,7 @@ TerrieFlow Client — настольный клиент для подключе�
 
 ## Статус beta
 
-Windows x64 — единственная проверенная платформа первого публичного beta-цикла. Linux, Windows x86 и Windows ARM64 остаются в исходном коде как полезная база разработки, но не заявлены как поддерживаемые релизные платформы. Известные ограничения и критерии выпуска перечислены в [дорожной карте](docs/roadmap.md) и [процессе релиза](docs/release-process.md).
+В первом публичном beta-цикле проверяем Windows x64. Linux, Windows x86 и Windows ARM64 остаются в исходном коде как полезная база разработки, но не заявлены как поддерживаемые релизные платформы. Известные ограничения и критерии выпуска перечислены в [дорожной карте](docs/roadmap.md) и [процессе релиза](docs/release-process.md).
 
 Актуальные скриншоты должны сниматься только с тестовым аккаунтом и обезличенными данными. Чек-лист находится в [docs/screenshots.md](docs/screenshots.md); старые изображения MultiCore не считаются изображениями текущего продукта.
 
@@ -48,7 +48,7 @@ Windows x64 — единственная проверенная платформ
 ```powershell
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.1.17
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.0.0
 ```
 
 Архитектура и границы привилегий описаны в [docs/architecture.md](docs/architecture.md), пользовательский поток — в [docs/how-it-works.md](docs/how-it-works.md).

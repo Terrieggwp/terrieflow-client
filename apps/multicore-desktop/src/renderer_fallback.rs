@@ -38,7 +38,7 @@ pub fn select_software_renderer() -> Result<(), slint::PlatformError> {
         .backend_name("winit".into())
         .renderer_name("software".into());
     #[cfg(windows)]
-    let selector = selector.with_winit_window_attributes_hook(crate::tray_popup_window_attributes);
+    let selector = selector.with_winit_window_attributes_hook(crate::windows_window_attributes);
     selector.select()
 }
 
@@ -54,7 +54,7 @@ pub fn select_gpu_renderer() -> Result<(), slint::PlatformError> {
         .backend_name("winit".into())
         .renderer_name("skia".into())
         .require_d3d()
-        .with_winit_window_attributes_hook(crate::tray_popup_window_attributes)
+        .with_winit_window_attributes_hook(crate::windows_window_attributes)
         .select()
 }
 

@@ -13,14 +13,11 @@ Set-StrictMode -Version Latest
 # install first, which needs elevation, so it ends with exit code 7. A runner that also carries a
 # service-mode TerrieFlow cannot run it; it needs a machine without one.
 $serviceInstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D95AB954-248C-44C9-9E3A-952398802A2D}_is1'
-if (Test-Path -LiteralPath $serviceInstallKey) {
-    $installed = (Get-ItemProperty -LiteralPath $serviceInstallKey).DisplayName
-    Write-Warning "SKIPPED: this machine has a service-mode install ($installed); the installed-update smoke needs a machine without one"
-    if ($env:GITHUB_STEP_SUMMARY) {
-        "> [!WARNING]`n> Installed-update smoke skipped: the runner has a service-mode TerrieFlow install ($installed)." |
-            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-    }
-    exit 0
+$userInstallKey = $serviceInstallKey.Replace('HKLM:', 'HKCU:')
+if ((Test-Path -LiteralPath $serviceInstallKey) -or (Test-Path -LiteralPath $userInstallKey) -or
+    (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'MultiCore')) -or
+    (Get-Service -Name 'MultiCore' -ErrorAction SilentlyContinue)) {
+    throw 'Installed-update smoke requires a clean disposable Windows runner without TerrieFlow data or service'
 }
 
 function Assert-True {
@@ -440,7 +437,7 @@ public static class MultiCoreSmokeClient
         [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $testLocalAppData, 'Process')
         # The updater keeps its state beside the archive; the stand-in client confirms there.
         [Environment]::SetEnvironmentVariable('MULTICORE_SMOKE_CONFIRM_DIR', (Split-Path -Parent $archive), 'Process')
-        [Environment]::SetEnvironmentVariable('MULTICORE_SMOKE_CONFIRM_VERSION', '0.1.1', 'Process')
+        [Environment]::SetEnvironmentVariable('MULTICORE_SMOKE_CONFIRM_VERSION', '1.0.1', 'Process')
         $apply = Start-Process -FilePath $helper `
             -ArgumentList @(
                 '--wait-pid', '4294967295',
@@ -448,7 +445,7 @@ public static class MultiCoreSmokeClient
                 '--target', (ConvertTo-NativeQuotedArgument $current),
                 '--size', [string]$archiveSize,
                 '--sha256', $archiveHash,
-                '--version', '0.1.1') `
+                '--version', '1.0.1') `
             -RedirectStandardOutput $updaterStdout `
             -RedirectStandardError $updaterStderr `
             -Wait -PassThru -WindowStyle Hidden

@@ -362,10 +362,11 @@ mod tests {
     fn the_page_lives_under_settings_with_a_fixed_header_and_a_sticky_action_bar() {
         let page = include_str!("../ui/troubleshoot.slint").replace("\r\n", "\n");
         let app = include_str!("../ui/app.slint").replace("\r\n", "\n");
-        // No «‹ Назад»: a breadcrumb to Settings, a status pill, «Проверить заново» and ✕.
+        // Link to Settings, step strip, «Проверить заново» and close.
         assert!(!page.contains("‹ Назад"));
-        assert!(page.contains("text: @tr(\"Настройки\");"));
-        assert!(page.contains("crumb-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }"));
+        assert!(page.contains("label: @tr(\"Настройки\");"));
+        assert!(page.contains("activated => { root.open-settings(); }"));
+        assert_eq!(page.matches("WizardStep {").count(), 3);
         assert!(page.contains("label: @tr(\"Проверить заново\");"));
         assert!(page.contains("accessible-label: @tr(\"Закрыть\");"));
         // Header, then the scrolling body, then the action bar.

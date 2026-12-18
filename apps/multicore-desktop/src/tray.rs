@@ -84,22 +84,6 @@ pub(crate) struct TrayMenuModel {
     pub(crate) icon_state: TrayIconState,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TrayPopupModelCache {
-    last: Option<TrayMenuModel>,
-}
-
-impl TrayPopupModelCache {
-    pub(crate) fn observe(&mut self, model: &TrayMenuModel) -> bool {
-        if self.last.as_ref() == Some(model) {
-            false
-        } else {
-            self.last = Some(model.clone());
-            true
-        }
-    }
-}
-
 pub(crate) fn build_menu_model(input: TrayInput) -> TrayMenuModel {
     let mut nodes = Vec::new();
     let groups = input
@@ -325,8 +309,7 @@ where
 mod tests {
     use super::{
         TrayCommand, TrayGroup, TrayInput, TrayInteraction, TrayNode, TrayPointerButton,
-        TrayPointerState, TrayPopupModelCache, build_menu_model, pointer_interaction,
-        tray_icon_state,
+        TrayPointerState, build_menu_model, pointer_interaction, tray_icon_state,
     };
 
     #[test]
@@ -477,30 +460,6 @@ mod tests {
 
         assert!(model.nodes.is_empty());
         assert!(!model.connection_enabled);
-    }
-
-    #[test]
-    fn popup_model_cache_suppresses_identical_timer_rebinds() {
-        let model = build_menu_model(TrayInput {
-            status: "Готово".into(),
-            connection_label: "Подключиться".into(),
-            connection_enabled: true,
-            connected: false,
-            has_profile: true,
-            groups: Vec::new(),
-            route_selection_enabled: true,
-            dumb_mode: false,
-            icon_state: Default::default(),
-        });
-        let mut cache = TrayPopupModelCache::default();
-
-        assert!(cache.observe(&model));
-        assert!(!cache.observe(&model));
-
-        let mut changed = model;
-        changed.status = "В сети".into();
-        assert!(cache.observe(&changed));
-        assert!(!cache.observe(&changed));
     }
 
     #[test]

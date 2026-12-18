@@ -1,0 +1,308 @@
+import { Theme } from "theme.slint";
+
+export struct UiCatalogNode {
+    id: string,
+    group-id: string,
+    icon: string,
+    icon-image: image,
+    icon-loading: bool,
+    label: string,
+    selected: bool,
+    latency-text: string,
+    latency-tone: string,
+    // Re-measuring this route alone (right click): the placeholder pill pulses.
+    measuring: bool,
+}
+
+export struct UiHomeMode {
+    group-id: string,
+    node-id: string,
+    selected: bool,
+    latency: string,
+    latency-tone: string,
+}
+
+export global HomeModeLabels {
+    public pure function pro-restricted(mode: int, unavailable: bool, plan-restricted: bool) -> bool {
+        return mode >= 2 && unavailable && plan-restricted;
+    }
+
+    public pure function title(mode: int) -> string {
+        return mode == 0 ? @tr("Автовыбор") : mode == 1 ? @tr("Макс. скорость")
+            : mode == 2 ? @tr("YouTube без рекламы") : @tr("Макс. доступность");
+    }
+    public pure function icon(mode: int) -> image {
+        return mode == 0 ? @image-url("../assets/v2-mode-bolt.svg")
+            : mode == 1 ? @image-url("../assets/v2-mode-rocket.svg")
+            : mode == 2 ? @image-url("../assets/v2-mode-tv.svg")
+            : @image-url("../assets/v2-mode-shield.svg");
+    }
+    public pure function description(mode: int) -> string {
+        return mode == 0 ? @tr("подбирает подключение сам") : mode == 1 ? @tr("видео, игры, файлы")
+            : mode == 2 ? @tr("через Албанию") : @tr("резервные способы");
+    }
+}
+
+component ConnectionMetric inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> value-color: Theme.foreground;
+    in property <bool> separated: false;
+    if root.separated: Rectangle {
+        x: 0px; y: 0px; width: 1px; height: parent.height; background: Theme.hairline;
+    }
+    VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        alignment: center;
+        Text { text: root.label; color: Theme.text-muted; font-size: 12px; horizontal-alignment: center; overflow: elide; }
+        Text {
+            text: root.value == "" ? "—" : root.value;
+            color: root.value-color;
+            font-family: Theme.mono-font-family;
+            font-size: 12px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component HomeConnection inherits Rectangle {
+    in property <bool> compact;
+    in property <bool> connected;
+    in property <bool> busy;
+    in property <bool> failed;
+    in property <bool> available;
+    in property <bool> show-route: true;
+    in property <bool> reduced-motion;
+    in property <bool> ambient-motion;
+    in property <int> focus-epoch;
+    in property <string> status;
+    in property <string> detail;
+    in property <string> accessible-action;
+    in property <string> uptime;
+    in property <string> route;
+    in property <string> resolved-route;
+    in property <image> route-icon;
+    in property <string> route-glyph;
+    in property <string> download;
+    in property <string> upload;
+    in property <string> latency;
+    callback activated();
+    private property <color> ring-color: root.busy ? Theme.warning : root.failed ? Theme.error
+        : root.connected ? Theme.success : Theme.line-strong;
+
+    background: root.busy ? @linear-gradient(170deg, Theme.hero-wait 0%, Theme.panel 58%)
+        : root.connected ? @linear-gradient(170deg, Theme.hero-on 0%, Theme.panel 58%) : Theme.panel;
+    border-color: root.busy ? Theme.warning-line : root.failed ? Theme.error-line
+        : root.connected ? Theme.success-line : Theme.line;
+    border-width: 1px;
+    border-radius: 16px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            alignment: center;
+            power-action := FocusScope {
+                width: root.compact ? 100px : 112px;
+                height: self.width;
+                enabled: root.available;
+                focus-on-click: true;
+                focus-on-tab-navigation: true;
+                accessible-role: button;
+                accessible-label: root.accessible-action;
+                accessible-enabled: root.available;
+                accessible-action-default => { if (root.available) { root.activated(); } }
+                property <int> focus-serial: root.focus-epoch;
+                changed focus-serial => { if (root.available) { self.focus(); } }
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == "\n") {
+                        root.activated();
+                        return accept;
+                    }
+                    return reject;
+                }
+                if (root.connected && !root.busy) || power-action.has-focus: Rectangle {
+                    x: -6px; y: -6px; width: parent.width + 12px; height: self.width;
+                    border-radius: self.width / 2;
+                    background: root.ring-color.with-alpha(0.10);
+                    border-width: power-action.has-focus ? Theme.focus-width : 0px;
+                    border-color: root.ring-color;
+                    opacity: !root.ambient-motion || root.reduced-motion || !root.connected || power-action.has-focus
+                        ? 1 : 0.8 + 0.2 * Math.cos(animation-tick() / 3600ms * 360deg);
+                }
+                Path {
+                    width: parent.width; height: parent.height;
+                    viewbox-width: 112; viewbox-height: 112;
+                    commands: "M 56 0 A 56 56 0 0 1 56 112 A 56 56 0 0 1 56 0 Z";
+                    fill: root.busy ? @radial-gradient(circle, Theme.power-wait-start 0%, Theme.power-wait-end 70%)
+                        : root.connected ? @radial-gradient(circle, Theme.power-on-start 0%, Theme.power-on-end 70%)
+                        : @radial-gradient(circle, Theme.power-off-start 0%, Theme.power-off-end 70%);
+                }
+                Rectangle {
+                    border-radius: self.width / 2;
+                    border-width: 2px;
+                    border-color: root.ring-color;
+                    background: transparent;
+                    opacity: root.available || root.busy ? 1 : 0.7;
+                    Image {
+                        width: root.compact ? 34px : 38px;
+                        height: self.width;
+                        source: @image-url("../assets/power.svg");
+                        colorize: root.busy ? Theme.warning : root.failed ? Theme.error
+                            : root.connected ? Theme.success : Theme.text-muted;
+                        image-fit: contain;
+                    }
+                }
+                if root.busy: Path {
+                    x: -7px; y: -7px; width: parent.width + 14px; height: self.width;
+                    viewbox-width: 114; viewbox-height: 114;
+                    commands: "M 3 57 A 54 54 0 0 1 57 3 A 54 54 0 0 1 111 57";
+                    stroke: root.ring-color; stroke-width: 2px; fill: transparent;
+                    transform-rotation: root.reduced-motion ? 0deg : Math.mod(animation-tick() / 1ms, 1200) / 1200 * 360deg;
+                }
+                TouchArea { enabled: root.available; mouse-cursor: pointer; clicked => { root.activated(); } }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text { text: root.status; color: root.failed ? Theme.error : Theme.foreground; font-size: 17px; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; accessible-live-region: polite; }
+            if root.uptime != "" && root.connected: Text {
+                text: root.uptime; color: Theme.text-secondary; font-size: 13.5px;
+                font-family: Theme.mono-font-family; horizontal-alignment: center;
+            }
+            if root.detail != "": Text {
+                text: root.detail; color: root.failed ? Theme.error : Theme.text-muted;
+                font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap;
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        if root.show-route: Rectangle {
+            vertical-stretch: 0;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: root.connected ? Theme.success-line : Theme.line;
+            background: root.connected ? Theme.connection-on : Theme.connection;
+            clip: true;
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 56px;
+                    padding-left: 12px; padding-right: 12px; spacing: 10px;
+                    if root.route-icon.width > 0: VerticalLayout {
+                        width: 22px; alignment: center;
+                        Image { width: 22px; height: 15px; source: root.route-icon; image-fit: contain; accessible-role: none; }
+                    }
+                    if root.route-icon.width == 0 && root.route-glyph != "": Text { text: root.route-glyph; font-family: Theme.emoji-font-family; vertical-alignment: center; accessible-role: none; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: root.resolved-route != "" ? root.resolved-route : root.route; color: Theme.foreground; font-size: 14px; font-weight: 700; overflow: elide; }
+                        if root.resolved-route != "": Text { text: root.route; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.hairline; }
+                HorizontalLayout {
+                    height: root.compact ? 71px : 51px;
+                    ConnectionMetric { horizontal-stretch: 1; label: @tr("↓ Загрузка"); value: root.download; }
+                    ConnectionMetric { horizontal-stretch: 1; label: @tr("↑ Отдача"); value: root.upload; separated: true; }
+                    ConnectionMetric { horizontal-stretch: 1; label: @tr("Задержка"); value: root.latency; separated: true; }
+                }
+            }
+        }
+    }
+}
+
+export component HomeModeProBadge inherits Rectangle {
+    width: 31px;
+    height: 18px;
+    border-radius: 5px;
+    background: Theme.light ? #ece6fc : #241b3a;
+    Text {
+        text: "Pro";
+        font-size: 11px;
+        font-weight: 600;
+        color: Theme.light ? #6e4fd0 : #b79cff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component HomeModeTile inherits FocusScope {
+    in property <int> mode;
+    in property <bool> unavailable;
+    in property <bool> pro-restricted;
+    out property <bool> hovered: tile-touch.has-hover;
+    in property <string> unavailable-text;
+    in property <string> latency;
+    in property <string> latency-tone;
+    in property <bool> selected;
+    callback activated();
+    focus-on-click: true;
+    focus-on-tab-navigation: true;
+    accessible-role: button;
+    accessible-label: HomeModeLabels.title(root.mode) + (root.pro-restricted ? " Pro" : "");
+    accessible-description: root.pro-restricted ? @tr("Доступно пользователям Pro-тарифов")
+        : root.unavailable ? root.unavailable-text : HomeModeLabels.description(root.mode);
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.activated(); } }
+    key-pressed(event) => {
+        if (root.enabled && (event.text == " " || event.text == "\n")) {
+            root.activated();
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        border-radius: 12px;
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus || root.selected ? Theme.accent : Theme.line;
+        background: root.selected ? Theme.accent-background : tile-touch.has-hover ? Theme.control-surface : Theme.panel;
+        opacity: root.unavailable ? 0.72 : root.enabled ? 1 : 0.65;
+        VerticalLayout {
+            padding-left: 10px; padding-right: 10px; padding-top: 8px; padding-bottom: 8px;
+            alignment: start;
+            spacing: 4px;
+            HorizontalLayout {
+                height: 18px;
+                Image {
+                    width: 15px; height: 15px; image-fit: contain;
+                    source: HomeModeLabels.icon(root.mode);
+                    colorize: root.selected ? Theme.accent : Theme.text-muted;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.pro-restricted: HomeModeProBadge {}
+                if !root.unavailable && root.latency != "": Text {
+                    text: root.latency;
+                    font-family: Theme.mono-font-family;
+                    font-size: 12px; vertical-alignment: center;
+                    color: root.latency-tone == "warning" ? Theme.warning
+                        : root.latency-tone == "danger" || root.latency-tone == "high-latency" ? Theme.error : Theme.success;
+                }
+            }
+            Text {
+                text: HomeModeLabels.title(root.mode);
+                color: Theme.foreground;
+                font-size: 13px;
+                font-weight: 600;
+                wrap: word-wrap;
+                max-height: 34px;
+                overflow: elide;
+                accessible-role: none;
+            }
+            Text {
+                text: root.unavailable && !root.pro-restricted ? root.unavailable-text : HomeModeLabels.description(root.mode);
+                font-size: 12px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+                overflow: elide;
+                accessible-role: none;
+            }
+        }
+    }
+    tile-touch := TouchArea {
+        enabled: root.enabled || root.pro-restricted;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if (root.enabled) { root.activated(); } }
+    }
+}

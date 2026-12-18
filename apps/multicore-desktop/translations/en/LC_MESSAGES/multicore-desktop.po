@@ -1494,8 +1494,8 @@ msgstr "No servers available in this group"
 msgid "Ничего не найдено"
 msgstr "Nothing found"
 
-msgid "Попробуйте другое название страны или сервера"
-msgstr "Try another country or server name"
+msgid "Попробуйте другое название страны или режима"
+msgstr "Try another country or mode name"
 
 msgid "Открыть дашборд"
 msgstr "Open dashboard"
@@ -1917,10 +1917,10 @@ msgstr "Nothing changes unless you select it"
 msgid "Повторить подключение"
 msgstr "Retry connection"
 
-msgid "Найдено {n} · поиск по всем группам"
-msgid_plural "Найдено {n} · поиск по всем группам"
-msgstr[0] "{n} result · all groups"
-msgstr[1] "{n} results · all groups"
+msgid "Найдено {n}"
+msgid_plural "Найдено {n}"
+msgstr[0] "{n} result"
+msgstr[1] "{n} results"
 msgid "Не удалось обновить. Рабочий профиль сохранён."
 msgstr "Update failed. The working profile is kept."
 
@@ -2196,8 +2196,8 @@ msgstr "Open the TerrieFlow email sign-in form"
 msgid "ИЛИ ПО ССЫЛКЕ"
 msgstr "OR WITH A LINK"
 
-msgid "Вход необязателен. Можно использовать сторонние VPN-подписки"
-msgstr "Optional. Third-party VPN subscriptions are supported."
+msgid "Вход необязателен. Подписку можно добавить по ссылке."
+msgstr "Sign-in is optional. Add a subscription by link."
 
 msgid "Войти в TerrieFlow"
 msgstr "TerrieFlow sign-in"
@@ -2246,3 +2246,285 @@ msgstr "Create account"
 
 msgid "Вернуться к входу через Telegram"
 msgstr "Return to Telegram sign-in"
+
+msgid "Тема"
+msgstr "Theme"
+
+msgid "Тёмная"
+msgstr "Dark"
+
+msgid "Светлая"
+msgstr "Light"
+
+msgid "↓ Загрузка"
+msgstr "↓ Download"
+
+msgid "↑ Отдача"
+msgstr "↑ Upload"
+
+msgid "Задержка"
+msgstr "Latency"
+
+msgid "Поиск страны или режима"
+msgstr "Search by country or mode"
+
+msgid "Недоступно"
+msgstr "Unavailable"
+
+msgid "Продлите подписку, чтобы подключиться"
+msgstr "Renew your subscription to connect"
+
+msgid "Автовыбор"
+msgstr "Auto"
+
+msgid "Макс. скорость"
+msgstr "Max speed"
+
+msgid "YouTube без рекламы"
+msgstr "Ad-free YouTube"
+
+msgid "Макс. доступность"
+msgstr "Max availability"
+
+msgid "подбирает подключение сам"
+msgstr "picks a connection for you"
+
+msgid "видео, игры, файлы"
+msgstr "video, games, files"
+
+msgid "через Албанию"
+msgstr "via Albania"
+
+msgid "резервные способы"
+msgstr "backup options"
+
+msgid "Страны"
+msgstr "Country"
+
+msgid "Маршрут не найден"
+msgstr "Route not found"
+
+msgid "Загрузка…"
+msgstr "Loading…"
+
+msgid "До 100 подписок · ссылки хранятся только на этом устройстве"
+msgstr "Up to 100 subscriptions · links are stored on this device only"
+
+msgid "Продлить"
+msgstr "Renew"
+
+msgid "Активна"
+msgstr "Active"
+
+msgid "Выбрана"
+msgstr "Selected"
+
+msgid "Из аккаунта"
+msgstr "From account"
+
+msgid "Срок заканчивается"
+msgstr "Expires soon"
+
+msgid "Резервный доступ"
+msgstr "Grace access"
+
+msgid "Остаток"
+msgstr "Left"
+
+msgid "Срок действия"
+msgstr "Valid until"
+
+msgid "Войти по почте"
+msgstr "Email sign-in"
+
+msgid "Вставить"
+msgstr "Paste"
+
+msgid "Сделать активной"
+msgstr "Make active"
+
+msgid "Трафик"
+msgstr "Traffic"
+
+msgid "Аккаунт подключён"
+msgstr "Account connected"
+
+msgid "Почта и пароль от личного кабинета"
+msgstr "Email and password for your account"
+
+msgid "Удалить подписку и её маршруты с этого компьютера?"
+msgstr "Remove this subscription and its routes from this PC?"
+
+msgid "Войдите, и подписка загрузится сама"
+msgstr "Sign in to sync your subscription"
+
+msgid "или без аккаунта"
+msgstr "or skip sign-in"
+
+msgid "Вставить ссылку на подписку"
+msgstr "Paste a subscription link"
+
+msgid "Лимит исчерпан"
+msgstr "Limit reached"
+
+msgid "Мало трафика"
+msgstr "Low on data"
+
+msgid "Приложение"
+msgstr "App"
+
+msgid "Обновления"
+msgstr "Updates"
+
+msgid "Помощь"
+msgstr "Help"
+
+msgid "Опасная зона"
+msgstr "Danger zone"
+
+msgid "Как направлять трафик"
+msgstr "How to route traffic"
+
+msgid "Системный прокси"
+msgstr "System proxy"
+
+msgid "Весь трафик"
+msgstr "All traffic"
+
+msgid "Браузеры и большинство программ, без прав администратора"
+msgstr "Browsers and most apps, no administrator rights needed"
+
+msgid "Все программы и игры (TUN), нужны права администратора"
+msgstr "All apps and games (TUN), administrator rights required"
+
+msgid "Подключаться после входа"
+msgstr "Connect after sign-in"
+
+msgid "Когда появится сеть и подписка будет готова"
+msgstr "When the network and subscription are ready"
+
+msgid "Локальный прокси"
+msgstr "Local proxy"
+
+msgid "Как в системе"
+msgstr "System default"
+
+msgid "Установите службу: один запрос прав, дальше без запросов"
+msgstr "Install the service and approve once to skip future prompts"
+
+msgid "Антивирус, другие VPN, прокси, порты"
+msgstr "Antivirus, other VPNs, proxy, ports"
+
+msgid "Подписки, настройки и журнал на этом компьютере. Подписка в аккаунте останется"
+msgstr "Subscriptions, settings, and logs on this computer. Your account subscription is kept"
+
+msgid "Всё, что нужно, если что-то пошло не так"
+msgstr "Tools to help when something goes wrong"
+
+msgid "Итог диагностики"
+msgstr "Diagnostic result"
+
+msgid "Фоновый сервис недоступен"
+msgstr "Background service offline"
+
+msgid "Обнаружена проблема"
+msgstr "Problem detected"
+
+msgid "Компоненты запускаются"
+msgstr "Components are starting"
+
+msgid "Всё работает"
+msgstr "All clear"
+
+msgid "Проверка ещё не выполнена"
+msgstr "Diagnostics haven’t run yet"
+
+msgid "Состояние компонентов"
+msgstr "Component status"
+
+msgid "Получаем состояние компонентов"
+msgstr "Getting component status"
+
+msgid "Повторите проверку. Последние результаты могли устареть."
+msgstr "Run the check again. The last results may be out of date."
+
+msgid "{} из 3 компонентов готовы"
+msgstr "{} of 3 components ready"
+
+msgid "Проверить подключение"
+msgstr "Check connection"
+
+msgid "Шифрованный канал"
+msgstr "Encrypted channel"
+
+msgid "Правила маршрутов"
+msgstr "Routing rules"
+
+msgid "Служба Windows"
+msgstr "Windows service"
+
+msgid "Прокси для других программ"
+msgstr "Proxies for other apps"
+
+msgid "Нет локальных прокси-адресов"
+msgstr "No local proxy addresses"
+
+msgid "Журнал"
+msgstr "Log"
+
+msgid "Проверяем, что может мешать подключению…"
+msgstr "Checking what might prevent the connection…"
+
+msgid "Выполняем выбранные исправления…"
+msgstr "Applying the selected fixes…"
+
+msgid "1 · Проверка"
+msgstr "1 · Check"
+
+msgid "2 · Исправления"
+msgstr "2 · Fixes"
+
+msgid "3 · Подключение"
+msgstr "3 · Connection"
+
+msgid "Не удалось завершить проверку. Запустите её заново или сохраните журнал из раздела «Состояние»."
+msgstr "The check could not finish. Run it again or save the log from Status."
+
+msgid "Не удалось подтвердить результат исправления. Проверьте состояние подключения и запустите проверку заново."
+msgstr "The result of the fix could not be confirmed. Check your connection and run diagnostics again."
+
+msgid "Диагностика недоступна"
+msgstr "Diagnostics unavailable"
+
+msgid "Подключение доступно. Продлите подписку, чтобы сохранить доступ."
+msgstr "You can still connect. Renew your subscription to keep access."
+
+msgid "Безлимит"
+msgstr "Unlimited"
+
+msgid "Доступно пользователям Pro-тарифов"
+msgstr "Available to users on a Pro plan"
+
+msgid "Временно недоступен"
+msgstr "Unavailable now"
+
+msgid "Нет доступных маршрутов"
+msgstr "No routes available"
+
+msgid "Использовано"
+msgstr "Used"
+
+msgid "Лимит"
+msgstr "Limit"
+
+msgid "Выберите маршрут в списке стран"
+msgstr "Choose a route in the country list"
+
+msgid "Закрыть панель"
+msgstr "Close panel"
+
+msgid "Переключение маршрута…"
+msgstr "Switching route…"
+
+msgid "Защищено"
+msgstr "Protected"

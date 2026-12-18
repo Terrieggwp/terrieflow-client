@@ -20,9 +20,9 @@ TerrieFlow Client is a desktop client for TerrieFlow and compatible VPN subscrip
 
 ## Download
 
-The first official beta supports **Windows 10/11 x64 only**.
+The first public version **1.0.0** targets **Windows 10/11 x64 only**.
 
-[Download TerrieFlow Client for Windows x64](https://github.com/Terrieggwp/terrieflow-client/releases/latest/download/TerrieFlow-Client-Setup-x64.exe)
+Check [official releases](https://github.com/Terrieggwp/terrieflow-client/releases). An empty list means no download is available yet. Once published, select `TerrieFlow-Client-Setup-x64.exe`. Internal 1.1.17 users must disconnect, exit via the tray and install 1.0.0 manually in the same scope and directory without uninstalling first.
 
 Verify the download against `RELEASE-SHA256SUMS.txt` from the same release. The current beta is not yet code-signed, so Windows SmartScreen may display a warning. Do not install a file if its name, source, or checksum differs.
 
@@ -37,7 +37,7 @@ For compatibility with existing installations, application data currently remain
 
 ## Beta status
 
-Windows x64 is the only verified platform in the first public beta cycle. Linux, Windows x86, and Windows ARM64 remain useful development targets in the source tree, but are not supported release platforms yet. See the [roadmap](docs/roadmap.md) and [release process](docs/release-process.md) for limitations and release gates.
+The first public beta targets Windows x64. Linux, Windows x86, and Windows ARM64 remain useful development targets in the source tree, but are not supported release platforms yet. See the [roadmap](docs/roadmap.md) and [release process](docs/release-process.md) for limitations and release gates.
 
 Current screenshots must use a test account and sanitized data. The checklist is in [docs/screenshots.md](docs/screenshots.md); legacy MultiCore images are not presented as the current product.
 
@@ -48,7 +48,7 @@ The project uses Rust `1.98.1`, Windows SDK/MSVC, and the prerequisites in [docs
 ```powershell
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.1.17
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.0.0
 ```
 
 See [docs/architecture.md](docs/architecture.md) for trust boundaries and [docs/how-it-works.md](docs/how-it-works.md) for the user flow.

@@ -1,0 +1,53 @@
+import { Theme } from "theme.slint";
+import { V2Surface, V2Button, V2Pill, V2Toggle } from "components.slint";
+
+export component DesktopV2Preview inherits Window {
+    in property <string> theme-preference: "system";
+    changed theme-preference => { Theme.apply(root.theme-preference); }
+    background: Theme.window;
+    default-font-family: Theme.font-family;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        alignment: start;
+
+        Text {
+            text: "TerrieFlow · Базовые компоненты";
+            color: Theme.foreground;
+            font-size: 24px;
+            font-weight: 700;
+        }
+        V2Surface {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    V2Button { width: 128px; label: "Подключить"; tone: "primary"; }
+                    V2Button { width: 114px; label: "Настроить"; }
+                    V2Button { width: 106px; label: "Отмена"; tone: "ghost"; }
+                    V2Button { width: 108px; label: "Удалить"; tone: "danger"; }
+                    V2Button { width: 126px; label: "Недоступно"; enabled: false; }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    V2Pill { label: "Активна"; tone: "success"; }
+                    V2Pill { label: "Скоро истечёт"; tone: "warning"; }
+                    V2Pill { label: "Срок истёк"; tone: "danger"; }
+                    V2Pill { label: "PRO"; tone: "developer"; }
+                    V2Pill { label: "Без данных"; }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    V2Toggle { label: "Выключено"; }
+                    V2Toggle { label: "Включено"; checked: true; }
+                    V2Toggle { label: "Недоступно"; enabled: false; }
+                }
+            }
+        }
+    }
+}

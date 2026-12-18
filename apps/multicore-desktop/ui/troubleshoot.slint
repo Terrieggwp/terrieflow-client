@@ -2,6 +2,7 @@
 // fixes the user ticks and two separate tools. Every destructive fix is a ticked box or a
 // second click. The title area stays put, the body scrolls and the actions stay at the bottom.
 import { Theme } from "theme.slint";
+import { StatusDot } from "status_v2.slint";
 import { OverlayScroll, PrimaryAction } from "components.slint";
 
 export struct UiTroubleshootCard {
@@ -172,7 +173,7 @@ component FindingRow inherits Rectangle {
         vertical-alignment: center;
         accessible-role: none;
     }
-    if root.show-separator: Rectangle { x: 42px; y: parent.height - 1px; width: parent.width - 42px; height: 1px; background: #ffffff0f; }
+    if root.show-separator: Rectangle { x: 42px; y: parent.height - 1px; width: parent.width - 42px; height: 1px; background: Theme.hairline; }
 }
 
 // A fix the user may tick.
@@ -182,7 +183,7 @@ component FixRow inherits Rectangle {
     in property <bool> show-separator: false;
     callback toggled();
     height: Math.max(56px, body.preferred-height + 28px);
-    background: touch.has-hover && root.enabled ? #ffffff05 : transparent;
+    background: touch.has-hover && root.enabled ? Theme.hover : transparent;
     border-color: Theme.focus;
     border-width: focus.has-focus ? Theme.focus-width : 0px;
     accessible-role: checkbox;
@@ -200,7 +201,7 @@ component FixRow inherits Rectangle {
         height: 18px;
         border-radius: 5px;
         background: root.fix.checked ? Theme.accent-blue : transparent;
-        border-color: root.fix.checked ? Theme.accent-blue : (touch.has-hover ? Theme.text-muted : #ffffff38);
+        border-color: root.fix.checked ? Theme.accent-blue : (touch.has-hover ? Theme.text-muted : Theme.line-strong);
         border-width: 1.5px;
         opacity: root.enabled ? 1 : 0.5;
         animate background, border-color { duration: 140ms; easing: ease-out; }
@@ -240,12 +241,12 @@ component FixRow inherits Rectangle {
                 height: 20px;
                 width: reboot-label.preferred-width + 14px;
                 border-radius: 6px;
-                background: #e7aa451f;
+                background: Theme.warning-background;
                 reboot-label := Text { x: 7px; height: parent.height; text: @tr("Нужна перезагрузка"); color: Theme.warning; font-size: 11px; vertical-alignment: center; accessible-role: none; }
             }
         }
     }
-    if root.show-separator: Rectangle { x: 42px; y: parent.height - 1px; width: parent.width - 42px; height: 1px; background: #ffffff0f; }
+    if root.show-separator: Rectangle { x: 42px; y: parent.height - 1px; width: parent.width - 42px; height: 1px; background: Theme.hairline; }
     focus := FocusScope {
         enabled: root.enabled;
         focus-on-click: true;
@@ -276,7 +277,7 @@ component PageButton inherits Rectangle {
 
     property <bool> hovered: touch.has-hover && root.enabled;
     property <color> ink: root.kind == "primary"
-        ? (root.enabled ? #ffffff : Theme.text-muted)
+        ? (root.enabled ? Theme.on-accent : Theme.text-muted)
         : root.kind == "quiet" && !root.hovered ? Theme.text-muted : Theme.text-primary;
     min-width: content.preferred-width + 2 * root.padding-x;
     preferred-width: self.min-width;
@@ -285,10 +286,10 @@ component PageButton inherits Rectangle {
     background: root.kind == "primary"
         ? (!root.enabled ? Theme.elevated : touch.pressed ? Theme.accent-blue-pressed : root.hovered ? Theme.accent-blue-hover : Theme.accent-blue)
         : root.kind == "secondary"
-            ? (touch.pressed && root.enabled ? #ffffff1f : root.hovered ? #ffffff17 : #ffffff0d)
-            : (touch.pressed && root.enabled ? #ffffff14 : root.hovered ? #ffffff0d : transparent);
-    border-color: focus.has-focus ? Theme.focus : root.kind == "outline" ? #ffffff1a : transparent;
-    border-width: focus.has-focus ? Theme.focus-width : root.kind == "outline" ? 1px : 0px;
+            ? (root.hovered ? Theme.selected-surface : Theme.control-surface)
+            : (root.hovered ? Theme.hover : transparent);
+    border-color: focus.has-focus ? Theme.focus : Theme.line;
+    border-width: focus.has-focus ? Theme.focus-width : root.kind == "quiet" || root.kind == "primary" ? 0px : 1px;
     opacity: root.enabled ? 1 : 0.55;
     accessible-role: button;
     accessible-label: root.label;
@@ -340,7 +341,7 @@ component PageButton inherits Rectangle {
 }
 
 component GroupCard inherits Rectangle {
-    in property <color> outline: #ffffff0a;
+    in property <color> outline: Theme.line;
     background: Theme.surface;
     border-color: root.outline;
     border-width: 1px;
@@ -354,6 +355,41 @@ component SectionHead inherits VerticalLayout {
     spacing: 0px;
     padding-bottom: 8px;
     HorizontalLayout { height: 16px; padding-left: 4px; Caption { text: root.text; } }
+}
+
+component WizardStep inherits GroupCard {
+    in property <string> label;
+    in property <string> state;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    height: 34px;
+    border-radius: Theme.radius-control;
+    outline: root.state == "active" ? Theme.accent : Theme.line;
+    background: root.state == "active" ? Theme.accent-background : Theme.panel;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        if root.state == "done": VerticalLayout {
+            alignment: center;
+            Image {
+                width: 15px;
+                height: 15px;
+                source: @image-url("../assets/check.svg");
+                colorize: Theme.success;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.state == "active" ? Theme.foreground : root.state == "done" ? Theme.success : Theme.text-muted;
+            font-size: 12.5px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
 }
 
 export component TroubleshootPage inherits Rectangle {
@@ -398,165 +434,70 @@ export component TroubleshootPage inherits Rectangle {
     private property <bool> busy: root.phase == "running" || root.phase == "fixing" || root.repair-busy != "";
     private property <bool> finished: root.phase == "results" || root.phase == "fixing";
     private property <float> progress: root.steps.length == 0 ? 0 : Math.min(1, (root.step-index + (root.phase == "running" ? 0.5 : 1)) / root.steps.length);
-    private property <string> pill-text: root.phase == "running" ? @tr("Проверяем…")
-        : root.phase == "fixing" ? @tr("Исправляем…")
-        : root.phase == "results" ? root.status-text
-        : "";
-    private property <string> pill-tone: root.phase == "running" || root.phase == "fixing" ? "info" : root.status-tone;
-    private property <color> pill-color: root.pill-tone == "error" ? Theme.error
-        : root.pill-tone == "warning" ? Theme.warning
-        : root.pill-tone == "success" ? Theme.accent-green
-        : Theme.accent-blue;
+    private property <length> page-inset: root.width <= 690px ? 14px : 18px;
 
-    background: transparent;
+    background: Theme.window;
 
     VerticalLayout {
         spacing: 0px;
-
-        // ---- Header: breadcrumb, title, status and actions; it stays put -------------------
+        // ---- Header: title and navigation -----------------------------------------------
         Rectangle {
-            background: transparent;
-            VerticalLayout {
-                padding-left: 28px;
-                padding-right: 28px;
-                padding-top: 22px;
-                padding-bottom: 16px;
-                spacing: 0px;
+            height: header-content.preferred-height;
+            header-content := VerticalLayout {
+                padding-left: root.page-inset;
+                padding-right: root.page-inset;
+                padding-top: 16px;
+                padding-bottom: 12px;
+                spacing: 3px;
                 HorizontalLayout {
                     spacing: 8px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        HorizontalLayout {
-                            height: 18px;
-                            alignment: start;
-                            spacing: 4px;
-                            Rectangle {
-                                width: crumb-text.preferred-width;
-                                border-color: Theme.focus;
-                                border-width: crumb-focus.has-focus ? Theme.focus-width : 0px;
-                                border-radius: 4px;
-                                accessible-role: button;
-                                accessible-label: @tr("Настройки");
-                                accessible-action-default => { root.open-settings(); }
-                                crumb-text := Text {
-                                    height: parent.height;
-                                    text: @tr("Настройки");
-                                    color: crumb-touch.has-hover ? Theme.text-primary : Theme.text-muted;
-                                    font-size: 13px;
-                                    font-weight: Theme.weight-medium;
-                                    vertical-alignment: center;
-                                    accessible-role: none;
-                                    animate color { duration: 140ms; easing: ease-out; }
-                                }
-                                crumb-focus := FocusScope {
-                                    focus-on-click: false;
-                                    focus-on-tab-navigation: true;
-                                    key-pressed(event) => {
-                                        if (event.text == " " || event.text == "\n") {
-                                            root.open-settings();
-                                            return accept;
-                                        }
-                                        return reject;
-                                    }
-                                    crumb-touch := TouchArea { mouse-cursor: pointer; clicked => { root.open-settings(); } }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Image { width: 12px; height: 12px; source: @image-url("../assets/chevron-right.svg"); colorize: Theme.text-muted; image-fit: contain; accessible-role: none; }
-                            }
-                            Text { text: @tr("Устранение неполадок"); color: Theme.text-primary; font-size: 13px; font-weight: Theme.weight-medium; vertical-alignment: center; overflow: elide; accessible-role: none; }
-                        }
-                        Text { height: 30px; text: @tr("Устранение неполадок"); color: Theme.text-primary; font-size: Theme.type-title-size; font-weight: Theme.weight-title; vertical-alignment: center; overflow: elide; accessible-role: text; }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 0;
-                        padding-top: 2px;
-                        alignment: start;
-                        HorizontalLayout {
-                            height: 28px;
-                            spacing: 8px;
-                            alignment: end;
-                            if root.pill-text != "": Rectangle {
-                                width: pill-row.preferred-width + 20px;
-                                border-radius: 14px;
-                                background: root.pill-color.with-alpha(0.15);
-                                border-color: root.pill-color.with-alpha(0.2);
-                                border-width: 1px;
-                                accessible-role: text;
-                                accessible-label: root.pill-text;
-                                pill-row := HorizontalLayout {
-                                    x: 10px;
-                                    width: self.preferred-width;
-                                    spacing: 6px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Image {
-                                            width: 14px;
-                                            height: 14px;
-                                            source: root.pill-tone == "success" ? @image-url("../assets/circle-check.svg")
-                                                : root.pill-tone == "info" ? @image-url("../assets/refresh.svg")
-                                                : @image-url("../assets/circle-alert.svg");
-                                            colorize: root.pill-color;
-                                            image-fit: contain;
-                                            accessible-role: none;
-                                        }
-                                    }
-                                    Text { text: root.pill-text; color: root.pill-color; font-size: 12px; font-weight: Theme.weight-semibold; vertical-alignment: center; accessible-role: none; }
-                                }
-                            }
-                            if root.finished: PageButton {
-                                kind: "quiet";
-                                padding-x: 10px;
-                                label: @tr("Проверить заново");
-                                icon: @image-url("../assets/refresh.svg");
-                                has-icon: true;
-                                icon-size: 13px;
-                                enabled: !root.busy && !root.connected;
-                                activated => { root.begin-run(); }
-                            }
-                            PageButton {
-                                width: 28px;
-                                kind: "quiet";
-                                padding-x: 8px;
-                                label: "";
-                                icon: @image-url("../assets/close.svg");
-                                has-icon: true;
-                                icon-size: 12px;
-                                accessible-label: @tr("Закрыть");
-                                activated => { root.close(); }
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    padding-top: 6px;
-                    spacing: 0px;
-                    alignment: start;
                     Text {
-                        text: root.checked-ago == ""
-                            ? @tr("Проверим, что на этом компьютере может мешать VPN, и поможем это исправить.")
-                            : @tr("Проверили, что на этом компьютере может мешать VPN");
-                        color: Theme.text-muted;
-                        font-size: Theme.type-metadata-size;
-                        overflow: elide;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: @tr("Устранение неполадок");
+                        color: Theme.foreground;
+                        font-size: 20px;
+                        font-weight: Theme.weight-bold;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
                     }
-                    if root.checked-ago != "": Text {
-                        text: @tr(" · последняя проверка {}", root.checked-ago);
-                        color: Theme.text-muted.with-alpha(0.7);
-                        font-size: Theme.type-metadata-size;
-                        overflow: elide;
+                    PageButton {
+                        height: 28px;
+                        kind: "quiet";
+                        padding-x: 8px;
+                        icon: @image-url("../assets/chevron-left.svg");
+                        has-icon: true;
+                        label: @tr("Настройки");
+                        activated => { root.open-settings(); }
+                    }
+                    PageButton {
+                        height: 28px;
+                        width: 28px;
+                        kind: "quiet";
+                        padding-x: 7px;
+                        icon: @image-url("../assets/close.svg");
+                        has-icon: true;
+                        accessible-label: @tr("Закрыть");
+                        activated => { root.close(); }
                     }
                 }
+                Text {
+                    text: root.phase == "running" ? @tr("Проверяем, что может мешать подключению…")
+                        : root.phase == "fixing" ? @tr("Выполняем выбранные исправления…")
+                        : root.finished && root.summary-detail != "" ? root.summary-detail
+                        : @tr("Проверим, что на этом компьютере может мешать VPN, и поможем это исправить.");
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                    wrap: word-wrap;
+                }
+                if root.checked-ago != "" && root.finished: Text {
+                    text: @tr("Последняя проверка: {}", root.checked-ago);
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
             }
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: #ffffff0f;
-                opacity: scroll.scrolled ? 1 : 0;
-                animate opacity { duration: root.reduced-motion ? 0ms : 160ms; easing: ease-out; }
-            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: scroll.scrolled ? Theme.hairline : transparent; }
         }
 
         // ---- Body: scrolls under the header, above the action bar --------------------------
@@ -564,15 +505,29 @@ export component TroubleshootPage inherits Rectangle {
             reduced-motion: root.reduced-motion;
             content := VerticalLayout {
                 width: scroll.visible-width;
-                padding-left: 28px;
-                padding-right: 28px;
-                padding-bottom: 24px;
-                spacing: 0px;
+                alignment: start;
+                padding-left: root.page-inset;
+                padding-right: root.page-inset;
+                padding-bottom: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    WizardStep { label: root.finished ? @tr("Проверка") : @tr("1 · Проверка"); state: root.finished ? "done" : "active"; }
+                    WizardStep {
+                        label: @tr("2 · Исправления");
+                        state: !root.finished ? "pending" : root.fixes.length == 0 && root.fix-results.length > 0 ? "done" : "active";
+                    }
+                    WizardStep {
+                        label: @tr("3 · Подключение");
+                        state: root.phase == "results" && root.fixes.length == 0 ? "active" : "pending";
+                    }
+                }
 
                 // ---- Start (never checked) ------------------------------------------------
                 if root.phase == "start": GroupCard {
                     height: start-body.preferred-height;
-                    outline: #4c9dff40;
+                    outline: Theme.line;
                     start-body := VerticalLayout {
                         padding: 16px;
                         spacing: 12px;
@@ -619,7 +574,7 @@ export component TroubleshootPage inherits Rectangle {
                 // ---- Running ---------------------------------------------------------------
                 if root.phase == "running": GroupCard {
                     height: run-body.preferred-height;
-                    outline: #4c9dff40;
+                    outline: Theme.line;
                     run-body := VerticalLayout {
                         padding: 16px;
                         spacing: 12px;
@@ -689,28 +644,28 @@ export component TroubleshootPage inherits Rectangle {
                 // ---- Results ---------------------------------------------------------------
                 if root.finished: VerticalLayout {
                     spacing: 0px;
-                    Rectangle {
+                    if root.error-text != "": GroupCard {
+                        height: problem.preferred-height;
+                        outline: Theme.error-line;
+                        problem := VerticalLayout {
+                            padding: 10px;
+                            Text { text: root.error-text; color: Theme.error; font-size: 12px; wrap: word-wrap; }
+                        }
+                    }
+                    if root.summary-title != "": GroupCard {
                         height: summary-row.preferred-height;
-                        background: Theme.elevated;
-                        border-color: #ffffff0d;
-                        border-width: 1px;
-                        border-radius: 14px;
                         summary-row := HorizontalLayout {
-                            padding: 16px;
-                            spacing: 16px;
-                            ToneTile { tone: root.summary-tone; size: 40px; shield: true; }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 2px;
-                                Text { text: root.summary-title; color: Theme.text-primary; font-size: 14px; font-weight: Theme.weight-semibold; wrap: word-wrap; }
-                                Text { text: root.summary-detail; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                            padding: 10px;
+                            spacing: 8px;
+                            VerticalLayout { alignment: center; StatusDot { tone: root.summary-tone == "error" ? "danger" : root.summary-tone; } }
+                            Text { horizontal-stretch: 0; text: root.summary-title; color: Theme.foreground; font-size: 13.5px; font-weight: Theme.weight-semibold; wrap: word-wrap; }
+                            if root.status-text != "" && root.status-text != root.summary-title: Text {
+                                horizontal-stretch: 1; text: root.status-text; color: Theme.text-muted; font-size: 12px; vertical-alignment: center;
                             }
                         }
                     }
-
                     if root.fix-results.length > 0: VerticalLayout {
-                        padding-top: 20px;
+                        padding-top: 12px;
                         spacing: 0px;
                         SectionHead { text: @tr("РЕЗУЛЬТАТ ИСПРАВЛЕНИЙ"); }
                         GroupCard {
@@ -726,20 +681,8 @@ export component TroubleshootPage inherits Rectangle {
                         }
                     }
 
-                    if root.cards.length > 0: VerticalLayout {
-                        padding-top: 20px;
-                        spacing: 0px;
-                        SectionHead { text: @tr("ЧТО НАШЛИ"); }
-                        GroupCard {
-                            height: cards-list.preferred-height;
-                            cards-list := VerticalLayout {
-                                for card[index] in root.cards: FindingRow { card: card; show-separator: index < root.cards.length - 1; }
-                            }
-                        }
-                    }
-
                     if root.fixes.length > 0: VerticalLayout {
-                        padding-top: 20px;
+                        padding-top: 12px;
                         spacing: 0px;
                         SectionHead { text: root.summary-tone == "success" ? @tr("ЕСЛИ ВСЁ РАВНО НЕ РАБОТАЕТ") : @tr("ИСПРАВЛЕНИЯ — ОТМЕТЬТЕ НУЖНЫЕ"); }
                         GroupCard {
@@ -753,13 +696,29 @@ export component TroubleshootPage inherits Rectangle {
                                 }
                             }
                         }
+                        Text {
+                            text: @tr("Без вашей отметки ничего не меняется");
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
-                    if root.error-text != "": HorizontalLayout { padding-left: 4px; padding-top: 8px; Text { text: root.error-text; color: Theme.error; font-size: Theme.type-metadata-size; wrap: word-wrap; } }
+                    if root.cards.length > 0: VerticalLayout {
+                        padding-top: 12px;
+                        spacing: 0px;
+                        SectionHead { text: @tr("ЧТО НАШЛИ"); }
+                        GroupCard {
+                            height: cards-list.preferred-height;
+                            cards-list := VerticalLayout {
+                                for card[index] in root.cards: FindingRow { card: card; show-separator: index < root.cards.length - 1; }
+                            }
+                        }
+                    }
                 }
 
                 // ---- Tools (Windows) ---------------------------------------------------------
                 if root.windows && root.phase != "running": VerticalLayout {
-                    padding-top: 20px;
+                    padding-top: 12px;
                     spacing: 0px;
                     SectionHead { text: @tr("ИНСТРУМЕНТЫ"); }
                     HorizontalLayout {
@@ -800,7 +759,7 @@ export component TroubleshootPage inherits Rectangle {
                         padding-top: 8px;
                         GroupCard {
                             height: confirm-row.preferred-height;
-                            outline: #e7aa4559;
+                            outline: Theme.warning-line;
                             confirm-row := HorizontalLayout {
                                 padding-left: 16px;
                                 padding-right: 8px;
@@ -841,7 +800,7 @@ export component TroubleshootPage inherits Rectangle {
 
                 if root.finished: HorizontalLayout {
                     padding-left: 4px;
-                    padding-top: 20px;
+                    padding-top: 12px;
                     Text {
                         text: @tr("Если не помогло — перезагрузите ПК. Расширения браузера вроде «Обход блокировок Рунета» тоже могут мешать VPN.");
                         color: Theme.text-muted;
@@ -849,7 +808,6 @@ export component TroubleshootPage inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
-                Rectangle { vertical-stretch: 1; background: transparent; }
             }
         }
 
@@ -857,31 +815,31 @@ export component TroubleshootPage inherits Rectangle {
         if root.finished: Rectangle {
             height: 64px;
             background: Theme.canvas;
-            Rectangle { y: 0; height: 1px; background: #ffffff0f; }
+            Rectangle { y: 0; height: 1px; background: Theme.hairline; }
             HorizontalLayout {
-                padding-left: 28px;
-                padding-right: 28px;
+                padding-left: root.page-inset;
+                padding-right: root.page-inset;
                 padding-top: 14px;
                 padding-bottom: 14px;
-                spacing: 16px;
+                spacing: 8px;
                 if root.fixes.length > 0: PageButton {
                     kind: "primary";
-                    padding-x: 18px;
+                    padding-x: 12px;
                     label: root.phase == "fixing" ? @tr("Исправляем…") : @tr("Исправить выбранное ({})", root.checked-count);
-                    enabled: root.checked-count > 0 && !root.busy;
+                    enabled: root.checked-count > 0 && !root.busy && !root.connected;
                     activated => { root.apply-fixes(); }
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.fixes.length > 0 ? @tr("Без вашей отметки ничего не меняется") : "";
-                    color: Theme.text-muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    overflow: elide;
+                Rectangle { horizontal-stretch: 1; }
+                PageButton {
+                    kind: "quiet";
+                    padding-x: 8px;
+                    label: @tr("Проверить заново");
+                    enabled: !root.busy && !root.connected;
+                    activated => { root.begin-run(); }
                 }
                 PageButton {
                     kind: "secondary";
+                    padding-x: 10px;
                     label: @tr("Повторить подключение");
                     enabled: !root.busy && !root.connected;
                     activated => { root.retry-connect(); }

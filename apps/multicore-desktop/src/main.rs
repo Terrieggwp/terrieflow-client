@@ -68,16 +68,15 @@ use daemon::{
 };
 use multicore_release::GitHubRelease;
 use preferences::{
-    AppPreferences, PreferenceStore, RailGrowthPreference, TrayPopupSizePreference, VisiblePage,
-    WindowBounds,
+    AppPreferences, PreferenceStore, RailGrowthPreference, ThemePreference,
+    TrayPopupSizePreference, VisiblePage, WindowBounds,
 };
 use slint::winit_030::WinitWindowAccessor;
 use slint::{
     CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 use tray::{
-    TrayCommand, TrayGroup, TrayInput, TrayInteraction, TrayMenuModel, TrayNode,
-    TrayPopupModelCache, build_menu_model,
+    TrayCommand, TrayGroup, TrayInput, TrayInteraction, TrayMenuModel, TrayNode, build_menu_model,
 };
 use updater::{UpdateAction, UpdateStage, UpdateState};
 use view_model::{
@@ -86,18 +85,18 @@ use view_model::{
     NodeLatencyRequest, NodeSelectionRequest, Panel, PrimaryAction, ProfileRequestToken,
     QueuedNodeSelection, SemanticTone, SessionLine, SessionTraffic, StatePresentation,
     SubscriptionPresentation, SubscriptionProfileOperation, SubscriptionProfilesPresentation,
-    derive_catalog_display, exit_now_display, local_proxy_address, search_routes,
-    split_leading_symbol,
+    derive_catalog_display, exit_now_display, local_proxy_address, split_leading_symbol,
+    split_match,
 };
 use windows_settings::LaunchAtSignInState;
 use windows_shell::{
     COLLAPSED_RAIL_WIDTH, CloseDisposition, EXPANDED_RAIL_WIDTH, MinimizeDisposition, MonitorRect,
-    MonitorSignature, PhysicalPosition, PhysicalRect, RAIL_RESIZE_MS, RailGrowth, TRAY_POPUP_MAX,
-    TRAY_POPUP_MIN, TrayPopupGrip, TrayResizeHandle, apply_tray_popup_native_rounding,
-    close_disposition, global_cursor_position, minimize_disposition, monitor_cap_changed,
-    next_maximized, parse_resize_edge, place_tray_popup, rail_grow_delta, rail_resize_frame,
-    rail_shrink_width, resize_tray_popup, restore_placement, set_tray_popup_rect, tray_popup_grip,
-    tray_popup_monitor, tray_popup_size,
+    MonitorSignature, PhysicalPosition, PhysicalRect, RAIL_RESIZE_MS, RailGrowth,
+    TRAY_POPUP_DEFAULT, TRAY_POPUP_MAX, TRAY_POPUP_MIN, TrayPopupGrip, TrayResizeHandle,
+    apply_native_rounding, close_disposition, global_cursor_position, minimize_disposition,
+    monitor_cap_changed, next_maximized, parse_resize_edge, place_tray_popup, rail_grow_delta,
+    rail_resize_frame, rail_shrink_width, resize_tray_popup, restore_placement,
+    set_tray_popup_rect, tray_popup_grip, tray_popup_monitor, tray_popup_size,
 };
 
 slint::include_modules!();
@@ -474,6 +473,10 @@ impl PersistenceTracker {
         self.desired.language_set_by_user = set_by_user;
     }
 
+    fn set_theme(&mut self, theme: ThemePreference) {
+        self.desired.theme = theme;
+    }
+
     fn set_route_preferences(
         &mut self,
         profile: String,
@@ -791,10 +794,9 @@ thread_local! {
     static CREATING_TRAY_POPUP: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Windows: the tray popup gets its rounded corners when its window is created, so a popup
-/// created on demand (see `TrayPopupSlot`) never shows a square-cornered first frame.
+/// Configure the frame before winit creates the HWND and its rendering surface.
 #[cfg(windows)]
-pub(crate) fn tray_popup_window_attributes(
+pub(crate) fn windows_window_attributes(
     attributes: slint::winit_030::winit::window::WindowAttributes,
 ) -> slint::winit_030::winit::window::WindowAttributes {
     use slint::winit_030::winit::platform::windows::{
@@ -804,7 +806,34 @@ pub(crate) fn tray_popup_window_attributes(
         attributes.with_corner_preference(CornerPreference::Round)
     } else {
         attributes
+            .with_transparent(false)
+            .with_undecorated_shadow(true)
+            .with_corner_preference(CornerPreference::Round)
     }
+}
+
+fn prepare_main_window_frame(ui: &AppWindow) {
+    #[cfg(windows)]
+    {
+        if let Some(native_frame) = ui
+            .window()
+            .with_winit_window(|window| apply_native_rounding(window, true))
+        {
+            ui.set_native_frame(native_frame);
+            return;
+        }
+        // Slint defers creating the first HWND until the event loop starts.
+        ui.set_native_frame(false);
+        let weak = ui.as_weak();
+        let _ = slint::spawn_local(async move {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Ok(window) = ui.window().winit_window().await {
+                ui.set_native_frame(apply_native_rounding(&window, true));
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = ui;
 }
 
 /// Winit with Skia on OpenGL (Slint's default renderer for this build; Skia
@@ -1008,6 +1037,7 @@ fn run_desktop(software_renderer: bool) -> Result<(), slint::PlatformError> {
     apply_snapshot(&ui, &snapshot(&model.lock().expect("view model lock")));
     ui.set_local_page(visible_page_name(&loaded_preferences.visible_page).into());
     ui.set_runtime_versions(env!("MULTICORE_RUNTIME_VERSIONS").into());
+    ui.set_theme_preference(loaded_preferences.theme.as_str().into());
     ui.set_ambient_background_enabled(loaded_preferences.ambient_background);
     ui.set_navigation_collapsed(loaded_preferences.navigation_collapsed);
     ui.set_tun_enabled(loaded_preferences.tun_enabled);
@@ -1135,12 +1165,8 @@ fn run_desktop(software_renderer: bool) -> Result<(), slint::PlatformError> {
                     tracker.clone(),
                     tray_popup_open.clone(),
                 );
-                let focus_timer = wire_tray_popup_focus_loss(
-                    &tray_popup,
-                    tray_popup_open.clone(),
-                    model.clone(),
-                    ui.clone(),
-                );
+                let focus_timer =
+                    wire_tray_popup_focus_loss(&tray_popup, tray_popup_open.clone(), ui.clone());
                 Ok((tray_popup, focus_timer))
             }),
         ))
@@ -1176,7 +1202,6 @@ fn run_desktop(software_renderer: bool) -> Result<(), slint::PlatformError> {
                 toggle_tray_popup(
                     &tray_interaction_popup,
                     &tray_action_ui,
-                    &tray_action_model,
                     &tray_popup_geometry,
                     PhysicalPosition { x, y },
                 );
@@ -1239,6 +1264,7 @@ fn run_desktop(software_renderer: bool) -> Result<(), slint::PlatformError> {
     ui.set_shell_active(starts_visible);
     if starts_visible {
         ui.show()?;
+        prepare_main_window_frame(&ui);
     }
     // Lets the Windows updater discard the previous version only once this
     // build has its daemon and event loop running.
@@ -1281,8 +1307,13 @@ fn recreate_windows_after_renderer_failure(ui: &AppWindow, tray_popup_slot: &Tra
     if let Err(error) = event_loop_guard::destroy_native_window(ui.window()) {
         eprintln!("main window renderer not recreated: {error}");
     }
-    if shown && let Err(error) = ui.show() {
-        eprintln!("main window not shown again: {error}");
+    if shown {
+        match ui.show() {
+            Ok(()) => {
+                prepare_main_window_frame(ui);
+            }
+            Err(error) => eprintln!("main window not shown again: {error}"),
+        }
     }
 }
 
@@ -1470,6 +1501,7 @@ fn restore_and_focus(ui: &AppWindow) {
     ui.set_shell_active(true);
     ui.window().set_minimized(false);
     let _ = ui.show();
+    prepare_main_window_frame(ui);
     let _ = ui.window().with_winit_window(|window| {
         window.set_minimized(false);
         window.set_visible(true);
@@ -1916,6 +1948,13 @@ fn resize_for_rail(
         work_size.width,
         wanted,
     );
+    // The compact title layout uses an expanded rail eight logical pixels
+    // narrower than the full-width one. Keep the pane width when possible.
+    let delta = if f64::from(inner.width.saturating_add(delta)) / window.scale_factor() <= 850.0 {
+        delta.min(((168 - COLLAPSED_RAIL_WIDTH) as f64 * window.scale_factor()).round() as u32)
+    } else {
+        delta
+    };
     if delta == 0 {
         growth.set(None);
         return None;
@@ -2085,6 +2124,9 @@ fn flush_preferences(
         tracker.set_service_offer_dismissed(ui.get_service_offer_dismissed());
         tracker.set_rail_growth(ui.get_rail_growth_delta(), ui.get_rail_grown_width());
         tracker.set_tun_enabled(ui.get_tun_enabled());
+        if let Some(theme) = ThemePreference::from_str(&ui.get_theme_preference()) {
+            tracker.set_theme(theme);
+        }
         if let Some((profile, selected_group, selections)) = route_preferences {
             tracker.set_route_preferences(profile, selected_group, selections);
         }
@@ -2161,6 +2203,9 @@ fn wire_preference_persistence(
             tracker.set_service_offer_dismissed(ui.get_service_offer_dismissed());
             tracker.set_rail_growth(ui.get_rail_growth_delta(), ui.get_rail_grown_width());
             tracker.set_tun_enabled(ui.get_tun_enabled());
+            if let Some(theme) = ThemePreference::from_str(&ui.get_theme_preference()) {
+                tracker.set_theme(theme);
+            }
             let (language, set_by_user) = language::persisted();
             tracker.set_language(language, set_by_user);
             if let Some((profile, selected_group, selections)) = route_preferences {
@@ -2841,85 +2886,6 @@ fn hide_window_to_tray(ui: &AppWindow) {
     }
 }
 
-fn apply_tray_popup_model(popup: &TrayPopup, model: TrayMenuModel) {
-    let scale = popup.window().scale_factor();
-    popup.set_dumb_mode(model.dumb_mode);
-    // The popup shows one group at a time: the one selected on the home screen.
-    let shown_group = model
-        .groups
-        .iter()
-        .find(|entry| entry.checked)
-        .or_else(|| model.groups.first())
-        .and_then(|entry| match &entry.command {
-            TrayCommand::SelectGroup { group_id } => Some(group_id.clone()),
-            _ => None,
-        });
-    let groups = model
-        .groups
-        .iter()
-        .take(12)
-        .filter_map(|entry| match &entry.command {
-            TrayCommand::SelectGroup { group_id } => Some(TrayMenuRow {
-                id: group_id.clone().into(),
-                group_id: "".into(),
-                icon: entry.icon.clone().into(),
-                icon_image: catalog_icon_image(
-                    entry.icon_id.as_deref(),
-                    &entry.icon,
-                    TRAY_SEGMENT_ICON_PX,
-                    scale,
-                ),
-                icon_loading: entry.icon_pending,
-                label: entry.label.clone().into(),
-                detail: entry.detail.clone().into(),
-                tone: "".into(),
-                selected: shown_group.as_deref() == Some(group_id.as_str()),
-                enabled: entry.enabled,
-                measuring: false,
-            }),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let nodes = model
-        .nodes
-        .iter()
-        .take(64)
-        .filter_map(|entry| match &entry.command {
-            TrayCommand::SelectNode { group_id, node_id }
-                if shown_group.as_deref() == Some(group_id.as_str()) =>
-            {
-                Some(TrayMenuRow {
-                    id: node_id.clone().into(),
-                    group_id: group_id.clone().into(),
-                    icon: entry.icon.clone().into(),
-                    icon_image: catalog_icon_image(
-                        entry.icon_id.as_deref(),
-                        &entry.icon,
-                        TRAY_ROW_ICON_PX,
-                        scale,
-                    ),
-                    icon_loading: entry.icon_pending,
-                    label: entry.label.clone().into(),
-                    detail: entry.detail.clone().into(),
-                    tone: entry.tone.clone().into(),
-                    selected: entry.checked,
-                    enabled: entry.enabled,
-                    measuring: entry.measuring,
-                })
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    popup.set_status_text(model.status.into());
-    popup.set_connection_label(model.connection_label.into());
-    popup.set_connection_enabled(model.connection_enabled);
-    popup.set_connected(model.connected);
-    popup.set_has_profile(model.has_profile);
-    popup.set_group_rows(ModelRc::new(VecModel::from(groups)));
-    popup.set_node_rows(ModelRc::new(VecModel::from(nodes)));
-}
-
 /// Mirrors what the main window already shows (subscription, connection state,
 /// real exit node, live timer) into the tray popup. Only runs while the popup is
 /// open, and only writes values that changed, so an idle popup does not redraw.
@@ -2933,39 +2899,21 @@ fn sync_tray_live_state(popup: &TrayPopup, main: &AppWindow) {
         }};
     }
     mirror!(
+        get_theme_preference,
+        set_theme_preference,
+        main.get_theme_preference()
+    );
+    mirror!(
         get_subscription_title,
         set_subscription_title,
-        main.get_subscription_title()
-    );
-    mirror!(
-        get_subscription_remaining,
-        set_subscription_remaining,
-        main.get_subscription_remaining()
-    );
-    mirror!(
-        get_subscription_days,
-        set_subscription_days,
-        main.get_subscription_days()
-    );
-    mirror!(
-        get_subscription_used_fraction,
-        set_subscription_used_fraction,
-        main.get_subscription_used_fraction()
-    );
-    mirror!(
-        get_subscription_unlimited,
-        set_subscription_unlimited,
-        main.get_subscription_unlimited()
-    );
-    mirror!(
-        get_subscription_quota_tone,
-        set_subscription_quota_tone,
-        main.get_subscription_quota_tone()
-    );
-    mirror!(
-        get_subscription_failed,
-        set_subscription_failed,
-        !main.get_subscription_refresh_error().is_empty()
+        if main.get_account_access_known()
+            && !main.get_account_access_plan().is_empty()
+            && main.get_account_profile_id() == main.get_active_profile_id()
+        {
+            main.get_account_access_plan()
+        } else {
+            main.get_subscription_title()
+        }
     );
     mirror!(
         get_account_selected_expired,
@@ -2973,14 +2921,52 @@ fn sync_tray_live_state(popup: &TrayPopup, main: &AppWindow) {
         main.get_account_selected_expired()
     );
     mirror!(
-        get_account_access_plan,
-        set_account_access_plan,
-        main.get_account_access_plan()
+        get_subscription_days,
+        set_subscription_days,
+        main.get_subscription_days()
     );
     mirror!(
-        get_account_access_end_date,
-        set_account_access_end_date,
-        main.get_account_access_end_date_display()
+        get_account_selected_grace,
+        set_account_selected_grace,
+        main.get_account_selected_grace()
+    );
+    mirror!(get_has_profile, set_has_profile, main.get_has_profile());
+    mirror!(
+        get_connection_label,
+        set_connection_label,
+        main.get_primary_label()
+    );
+    mirror!(
+        get_connection_enabled,
+        set_connection_enabled,
+        main.get_primary_enabled() || main.get_primary_queueable()
+    );
+    mirror!(get_mode_rows, set_mode_rows, main.get_home_modes());
+    mirror!(get_node_rows, set_node_rows, main.get_catalog_nodes());
+    mirror!(
+        get_home_pro_restrictions,
+        set_home_pro_restrictions,
+        main.get_home_pro_restrictions()
+    );
+    mirror!(
+        get_route_selection_enabled,
+        set_route_selection_enabled,
+        main.get_catalog_selection_enabled()
+    );
+    mirror!(
+        get_route_selection_pending,
+        set_route_selection_pending,
+        main.get_catalog_selection_pending()
+    );
+    mirror!(
+        get_catalog_loading,
+        set_catalog_loading,
+        main.get_catalog_loading()
+    );
+    mirror!(
+        get_catalog_error,
+        set_catalog_error,
+        main.get_catalog_error()
     );
     mirror!(get_toggle_title, set_toggle_title, main.get_toggle_title());
     mirror!(get_toggle_on, set_toggle_on, main.get_toggle_on());
@@ -3003,24 +2989,18 @@ fn sync_tray_live_state(popup: &TrayPopup, main: &AppWindow) {
         set_reduced_motion,
         main.get_reduced_motion()
     );
-    // The real node behind an automatic group when known, else the exit itself.
-    let real = main.get_exit_now_name();
-    let (name, icon, image) = if real.is_empty() {
-        (
-            main.get_node_name(),
-            main.get_node_icon(),
-            main.get_node_icon_image(),
-        )
-    } else {
-        (
-            real,
-            main.get_exit_now_icon(),
-            main.get_exit_now_icon_image(),
-        )
-    };
-    mirror!(get_exit_name, set_exit_name, name);
-    mirror!(get_exit_icon, set_exit_icon, icon);
-    mirror!(get_exit_icon_image, set_exit_icon_image, image);
+    let home_route = main.get_home_route_name();
+    let visible_route =
+        if view_model::home_search_country_names(&main.get_node_icon(), &home_route).is_some() {
+            home_route
+        } else if main.get_has_profile() && !main.get_node_name().is_empty() {
+            tr!("Текущий маршрут").into()
+        } else {
+            SharedString::default()
+        };
+    mirror!(get_route_name, set_route_name, visible_route);
+    mirror!(get_route_mode, set_route_mode, main.get_home_route_mode());
+    mirror!(get_exit_name, set_exit_name, main.get_home_exit_name());
 }
 
 fn hide_tray_popup(weak: &slint::Weak<TrayPopup>, open: &Rc<Cell<bool>>) {
@@ -3113,7 +3093,7 @@ struct TrayResizeDrag {
 
 impl TrayPopupGeometry {
     fn new(saved: Option<TrayPopupSizePreference>) -> Self {
-        let size = saved.map_or(TRAY_POPUP_MIN, |size| {
+        let size = saved.map_or(TRAY_POPUP_DEFAULT, |size| {
             (
                 size.width.clamp(TRAY_POPUP_MIN.0, TRAY_POPUP_MAX.0),
                 size.height.clamp(TRAY_POPUP_MIN.1, TRAY_POPUP_MAX.1),
@@ -3240,7 +3220,6 @@ fn wire_tray_popup_resize(
 fn toggle_tray_popup(
     slot: &TrayPopupSlot,
     main_weak: &slint::Weak<AppWindow>,
-    model: &Arc<Mutex<DesktopViewModel>>,
     geometry: &Rc<TrayPopupGeometry>,
     anchor: PhysicalPosition,
 ) {
@@ -3261,10 +3240,6 @@ fn toggle_tray_popup(
     };
     #[cfg(windows)]
     slot.last_open.set(std::time::Instant::now());
-    apply_tray_popup_model(
-        &popup,
-        tray_menu_model(&model.lock().expect("view model lock")),
-    );
     sync_tray_live_state(&popup, &main);
     // The main window has no native window while it is released in the tray, and a new
     // popup gets its own only on the next event-loop turn.
@@ -3347,7 +3322,7 @@ fn place_tray_popup_window(
         |monitor| monitor.scale_milli,
     );
     let popup_size = tray_popup_size(geometry.size.get(), scale_milli, monitor);
-    apply_tray_popup_native_rounding(window);
+    apply_native_rounding(window, false);
     window.set_window_level(WindowLevel::AlwaysOnTop);
     match place_tray_popup(anchor, popup_size, monitors, None) {
         Some(position) => set_tray_popup_rect(
@@ -3391,14 +3366,8 @@ fn dispatch_tray_popup_selection(
     preference_tracker: &Arc<Mutex<PersistenceTracker>>,
 ) {
     handle_tray_command(ui, model, command, preference_writer, preference_tracker);
-    if let Some(popup) = popup.upgrade() {
-        apply_tray_popup_model(
-            &popup,
-            tray_menu_model(&model.lock().expect("view model lock")),
-        );
-        if let Some(main) = ui.upgrade() {
-            sync_tray_live_state(&popup, &main);
-        }
+    if let (Some(popup), Some(main)) = (popup.upgrade(), ui.upgrade()) {
+        sync_tray_live_state(&popup, &main);
     }
 }
 
@@ -3414,6 +3383,11 @@ fn wire_tray_popup_actions(
     let dismiss_popup = popup_weak.clone();
     let dismiss_open = open.clone();
     popup.on_dismiss(move || hide_tray_popup(&dismiss_popup, &dismiss_open));
+    let close_open = open.clone();
+    popup.window().on_close_requested(move || {
+        close_open.set(false);
+        CloseRequestResponse::HideWindow
+    });
 
     let wire_command = |command: TrayCommand| {
         let popup = popup_weak.clone();
@@ -3466,8 +3440,6 @@ fn wire_tray_popup_actions(
     };
     let toggle = wire_in_place(|_, _| TrayCommand::ToggleConnection);
     popup.on_toggle_connection(move || toggle("".into(), "".into()));
-    let show_group = wire_in_place(|group_id, _| TrayCommand::SelectGroup { group_id });
-    popup.on_toggle_group(move |group_id| show_group(group_id, "".into()));
     popup.on_select_node(wire_in_place(|group_id, node_id| TrayCommand::SelectNode {
         group_id,
         node_id,
@@ -3478,22 +3450,15 @@ fn wire_tray_popup_actions(
     let measure_popup = popup_weak.clone();
     popup.on_measure_node(move |_group_id, node_id| {
         measure_catalog_node(measure_ui.clone(), measure_model.clone(), node_id.as_str());
-        refresh_tray_popup(&measure_popup, &measure_model);
+        if let (Some(popup), Some(main)) = (measure_popup.upgrade(), measure_ui.upgrade()) {
+            sync_tray_live_state(&popup, &main);
+        }
     });
-}
-
-/// Rebuilds the open tray popup from the model at once (it otherwise follows on its timer).
-fn refresh_tray_popup(popup: &slint::Weak<TrayPopup>, model: &Arc<Mutex<DesktopViewModel>>) {
-    if let Some(popup) = popup.upgrade() {
-        let next = tray_menu_model(&model.lock().expect("view model lock"));
-        apply_tray_popup_model(&popup, next);
-    }
 }
 
 fn wire_tray_popup_focus_loss(
     popup: &TrayPopup,
     open: Rc<Cell<bool>>,
-    model: Arc<Mutex<DesktopViewModel>>,
     main: slint::Weak<AppWindow>,
 ) -> Timer {
     let timer = Timer::default();
@@ -3501,9 +3466,6 @@ fn wire_tray_popup_focus_loss(
     // A popup created on demand opens right away: give its first ticks the same grace.
     let grace_ticks = Rc::new(Cell::new(2_u8));
     let timer_grace = grace_ticks.clone();
-    let mut initial_model_cache = TrayPopupModelCache::default();
-    initial_model_cache.observe(&tray_menu_model(&model.lock().expect("view model lock")));
-    let model_cache = Rc::new(RefCell::new(initial_model_cache));
     timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
         if !open.get() {
             timer_grace.set(2);
@@ -3516,10 +3478,6 @@ fn wire_tray_popup_focus_loss(
         let Some(popup) = weak.upgrade() else {
             return;
         };
-        let next_model = tray_menu_model(&model.lock().expect("view model lock"));
-        if model_cache.borrow_mut().observe(&next_model) {
-            apply_tray_popup_model(&popup, next_model);
-        }
         if let Some(main) = main.upgrade() {
             sync_tray_live_state(&popup, &main);
         }
@@ -3539,11 +3497,7 @@ fn tray_menu_model(model: &DesktopViewModel) -> TrayMenuModel {
     let presentation = model.presentation();
     let catalog = model.catalog_presentation();
     let tray_groups = model.tray_catalog_groups(12, 64);
-    let status = if presentation.is_connected {
-        tr!("В сети · {}", presentation.node)
-    } else {
-        presentation.headline.clone()
-    };
+    let status = presentation.headline.clone();
     build_menu_model(TrayInput {
         status,
         connection_label: presentation.primary_label.into(),
@@ -3608,6 +3562,7 @@ fn handle_tray_command(
             ui.set_shell_active(true);
             ui.window().set_minimized(false);
             let _ = ui.show();
+            prepare_main_window_frame(&ui);
             let _ = ui.window().with_winit_window(|window| {
                 window.set_minimized(false);
                 window.set_visible(true);
@@ -3620,15 +3575,7 @@ fn handle_tray_command(
             ui.invoke_select_catalog_group(group_id.into());
         }
         TrayCommand::SelectNode { group_id, node_id } => {
-            let selected_group = model
-                .lock()
-                .expect("view model lock")
-                .catalog_presentation()
-                .selected_group_id;
-            if selected_group.as_deref() != Some(group_id.as_str()) {
-                ui.invoke_select_catalog_group(group_id.into());
-            }
-            ui.invoke_select_catalog_node(node_id.into());
+            ui.invoke_choose_route_search_hit(group_id.into(), node_id.into());
         }
         TrayCommand::Exit => {
             flush_preferences(&ui, model, preference_writer, preference_tracker);
@@ -4055,6 +4002,7 @@ fn format_subscription_end_date(value: &str) -> String {
 fn apply_account_state(ui: &AppWindow, state: &AccountViewState) {
     ui.set_account_phase(state.phase.into());
     ui.set_account_display_name(state.display_name.as_str().into());
+    ui.set_account_initial(subscription_initial(&state.display_name).into());
     ui.set_account_username(state.username.as_str().into());
     ui.set_account_email(state.email.as_str().into());
     ui.set_account_detail(state.detail.as_str().into());
@@ -4105,7 +4053,10 @@ fn wire_clipboard_import(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
         match clipboard_text::read_subscription_text(ui.window()) {
             Ok(url) => {
                 ui.set_subscription_draft(url.clone().into());
-                ui.invoke_import_url(url.into());
+                // The page editor has its own explicit submit action.
+                if !ui.get_replace_editor_open() {
+                    ui.invoke_import_url(url.into());
+                }
             }
             Err(error) => {
                 let current = {
@@ -4668,8 +4619,8 @@ fn wire_service_install(ui: &AppWindow) {
 fn present_troubleshoot_run(ui: &AppWindow, run: &troubleshoot::TroubleshootRun) {
     let card = |finding: &multicore_core::troubleshoot::Finding, badge: &str| UiTroubleshootCard {
         tone: troubleshoot::tone_name(finding.tone).into(),
-        title: finding.localized_title().into(),
-        detail: finding.localized_detail().into(),
+        title: view_model::redact_event_text(&finding.localized_title()).into(),
+        detail: view_model::redact_event_text(&finding.localized_detail()).into(),
         badge: badge.into(),
     };
     let summary = troubleshoot::summary(run.findings());
@@ -4696,8 +4647,8 @@ fn present_troubleshoot_run(ui: &AppWindow, run: &troubleshoot::TroubleshootRun)
             .iter()
             .map(|(offer, checked)| UiTroubleshootFix {
                 id: offer.id.as_str().into(),
-                title: offer.localized_title().into(),
-                detail: offer.localized_detail().into(),
+                title: view_model::redact_event_text(&offer.localized_title()).into(),
+                detail: view_model::redact_event_text(&offer.localized_detail()).into(),
                 needs_admin: offer.needs_admin,
                 needs_reboot: offer.needs_reboot,
                 checked: *checked,
@@ -4817,7 +4768,12 @@ fn wire_troubleshoot(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) -> Tim
                         let weak = weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = weak.upgrade() {
-                                ui.set_troubleshoot_error(error.to_string().into());
+                                let message = if error.is_specific() {
+                                    view_model::redact_event_text(&error.to_string())
+                                } else {
+                                    tr!("Не удалось завершить проверку. Запустите её заново или сохраните журнал из раздела «Состояние».").into()
+                                };
+                                ui.set_troubleshoot_error(message.into());
                                 ui.set_troubleshoot_phase("start".into());
                             }
                         });
@@ -4877,7 +4833,14 @@ fn wire_troubleshoot(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) -> Tim
                     let mut run = run.lock().expect("troubleshoot run lock");
                     match result {
                         Ok(report) => run.apply_report(&ids, report),
-                        Err(error) => ui.set_troubleshoot_error(error.to_string().into()),
+                        Err(error) => {
+                            let message = if error.is_specific() {
+                                view_model::redact_event_text(&error.to_string())
+                            } else {
+                                tr!("Не удалось подтвердить результат исправления. Проверьте состояние подключения и запустите проверку заново.").into()
+                            };
+                            ui.set_troubleshoot_error(message.into());
+                        }
                     }
                     present_troubleshoot_run(&ui, &run);
                     if repair.is_empty() {
@@ -4957,6 +4920,10 @@ fn wire_dashboard_action(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
 }
 
 fn wire_panels(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
+    let (refresh_window, refresh_model) = (ui.as_weak(), model.clone());
+    ui.on_refresh_diagnostics(move || {
+        load_diagnostics(refresh_window.clone(), refresh_model.clone());
+    });
     let weak = ui.as_weak();
     let open_model = model.clone();
     ui.on_open_panel(move |name| {
@@ -5057,18 +5024,12 @@ fn wire_catalog_node(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
     });
 }
 
-/// Route search on home filters every group's nodes locally: `/v1/catalog` already
-/// carries them all, so typing never waits on the daemon.
+/// The search reads the same country rows and mode bindings as the home screen.
 fn wire_route_search(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
     let weak = ui.as_weak();
-    let search_model = model.clone();
     ui.on_route_search_changed(move |query| {
-        let catalog = search_model
-            .lock()
-            .expect("view model lock")
-            .catalog_presentation();
         if let Some(ui) = weak.upgrade() {
-            apply_route_search(&ui, &catalog, query.as_str());
+            apply_route_search(&ui, query.as_str());
         }
     });
     let weak = ui.as_weak();
@@ -5089,32 +5050,128 @@ fn wire_route_search(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
     });
 }
 
-fn apply_route_search(ui: &AppWindow, catalog: &CatalogPresentation, query: &str) {
-    ui.set_route_search_loading(catalog.loading && catalog.search_groups.is_empty());
-    let scale = ui.window().scale_factor();
-    let hits = search_routes(&catalog.search_groups, query)
-        .into_iter()
-        .map(|hit| UiRouteSearchHit {
-            icon_image: catalog_icon_image(
-                hit.icon_id.as_deref(),
-                &hit.icon,
-                ROUTE_ROW_ICON_PX,
-                scale,
-            ),
-            icon: hit.icon.into(),
-            icon_loading: hit.icon_pending,
-            group_id: hit.group_id.into(),
-            group_label: hit.group_label.into(),
-            node_id: hit.node_id.into(),
-            prefix: hit.prefix.into(),
-            matched: hit.matched.into(),
-            suffix: hit.suffix.into(),
-            selected: hit.selected,
-            latency_text: hit.latency_text.into(),
-            latency_tone: hit.latency_tone.into(),
-        })
-        .collect::<Vec<_>>();
+fn apply_route_search(ui: &AppWindow, query: &str) {
+    use slint::Model as _;
+
+    const MODE_ALIASES: [&[&str]; view_model::HOME_MODE_COUNT] = [
+        &["автовыбор", "автоматически", "auto", "automatic"], // i18n-ignore: search alias, never displayed
+        &[
+            "макс. скорость",        // i18n-ignore: search alias, never displayed
+            "максимальная скорость", // i18n-ignore: search alias, never displayed
+            "max speed",
+            "maximum speed",
+            "fastest",
+        ],
+        &[
+            "youtube без рекламы", // i18n-ignore: search alias, never displayed
+            "ютуб без рекламы",    // i18n-ignore: search alias, never displayed
+            "ютьюб",               // i18n-ignore: search alias, never displayed
+            "ad-free YouTube",
+            "youtube no ads",
+        ],
+        &[
+            "макс. доступность",        // i18n-ignore: search alias, never displayed
+            "максимальная доступность", // i18n-ignore: search alias, never displayed
+            "max availability",
+            "maximum availability",
+        ],
+    ];
+
+    let mut hits = Vec::new();
+    if !query.trim().is_empty() {
+        let labels = ui.global::<HomeModeLabels>();
+        let modes = ui.get_home_modes();
+        for (index, aliases) in MODE_ALIASES.into_iter().enumerate() {
+            let title = labels.invoke_title(index as i32);
+            let Some((prefix, matched, suffix)) = search_label_match(&title, aliases, query) else {
+                continue;
+            };
+            let mode = modes.row_data(index).unwrap_or_default();
+            hits.push(UiRouteSearchHit {
+                mode_index: index as i32,
+                group_id: mode.group_id,
+                node_id: mode.node_id,
+                prefix: prefix.into(),
+                matched: matched.into(),
+                suffix: suffix.into(),
+                selected: mode.selected,
+                latency_text: mode.latency,
+                latency_tone: mode.latency_tone,
+                ..UiRouteSearchHit::default()
+            });
+        }
+
+        let mut country_indices: BTreeMap<String, usize> = BTreeMap::new();
+        for row in ui.get_catalog_nodes().iter() {
+            let Some((key, aliases)) = view_model::home_search_country_names(&row.icon, &row.label)
+            else {
+                continue;
+            };
+            let Some((prefix, matched, suffix)) = search_label_match(&row.label, aliases, query)
+            else {
+                continue;
+            };
+            let key = if aliases.is_empty() {
+                row.icon.as_str()
+            } else {
+                key
+            }
+            .to_lowercase();
+            let hit = UiRouteSearchHit {
+                mode_index: -1,
+                group_id: row.group_id,
+                node_id: row.id,
+                icon: row.icon,
+                icon_image: row.icon_image,
+                icon_loading: row.icon_loading,
+                prefix: prefix.into(),
+                matched: matched.into(),
+                suffix: suffix.into(),
+                selected: row.selected,
+                latency_text: row.latency_text,
+                latency_tone: row.latency_tone,
+                ..UiRouteSearchHit::default()
+            };
+            // Identical targets can share a result. If targets differ, only a
+            // uniquely selected country row can resolve the choice for search.
+            match country_indices.entry(key) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(hits.len());
+                    hits.push(hit);
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    let existing = &mut hits[*entry.get()];
+                    if hit.selected && !existing.selected {
+                        *existing = hit;
+                    } else if hit.selected == existing.selected
+                        && (hit.group_id != existing.group_id || hit.node_id != existing.node_id)
+                    {
+                        existing.needs_choice = true;
+                    }
+                }
+            }
+        }
+    }
+    for hit in hits.iter_mut().filter(|hit| hit.needs_choice) {
+        hit.group_id = SharedString::default();
+        hit.node_id = SharedString::default();
+        hit.latency_text = SharedString::default();
+        hit.selected = false;
+    }
     ui.set_route_search_hits(ModelRc::new(VecModel::from(hits)));
+}
+
+fn search_label_match<'a>(
+    label: &'a str,
+    aliases: &[&str],
+    query: &str,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    split_match(label, query).or_else(|| {
+        aliases
+            .iter()
+            .any(|alias| split_match(alias, query).is_some())
+            .then_some((label, "", ""))
+    })
 }
 
 /// The speedtest button: checks latency now, bypassing the 60 s timer.
@@ -5337,6 +5394,11 @@ fn apply_session_line(ui: &AppWindow, line: &SessionLine) {
     }
     let (icon, name) =
         exit_now_display(&line.exit_now, ui.get_node_name().as_str()).unwrap_or_default();
+    ui.set_home_exit_name(
+        view_model::home_country_name(&icon, &name, language::current())
+            .unwrap_or_default()
+            .into(),
+    );
     if ui.get_exit_now_name() != name.as_str() {
         ui.set_exit_now_icon_image(emoji_images::image_for(&icon));
         ui.set_exit_now_icon(icon.as_str().into());
@@ -5752,12 +5814,12 @@ fn run_import(
                 (outcome, next_host)
             };
             if let Some(ui) = weak.upgrade() {
-                let current = apply_latest_snapshot(&ui, &model);
-                let restoring_access =
-                    account_import && ui.get_account_access_status() == "restoring";
                 if let Some(profile_id) = account_profile_id {
                     ui.set_account_profile_id(profile_id.into());
                 }
+                let current = apply_latest_snapshot(&ui, &model);
+                let restoring_access =
+                    account_import && ui.get_account_access_status() == "restoring";
                 if matches!(queue_outcome, PendingImportOutcome::Failed) {
                     prefill_subscription(&ui, url);
                 }
@@ -6559,11 +6621,28 @@ fn run_node_selection(
 fn apply_events(ui: &AppWindow, events: Vec<view_model::PresentedEvent>) {
     let events = events
         .into_iter()
-        .map(|event| UiEvent {
-            timestamp: event.timestamp.into(),
-            component: event.component.into(),
-            level: event.level.into(),
-            message: event.message.into(),
+        .map(|event| {
+            let parsed = event
+                .timestamp
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value > 0)
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|time| time.with_timezone(&chrono::Local));
+            let (timestamp, date) = match parsed {
+                Some(time) => (
+                    time.format("%H:%M:%S").to_string(),
+                    time.format("%d.%m.%Y").to_string(),
+                ),
+                None => (event.timestamp, String::new()),
+            };
+            UiEvent {
+                timestamp: timestamp.into(),
+                date: date.into(),
+                component: event.component.into(),
+                level: event.level.into(),
+                message: event.message.into(),
+            }
         })
         .collect::<Vec<_>>();
     ui.set_events(ModelRc::new(VecModel::from(events)));
@@ -6775,7 +6854,9 @@ fn refresh_localized_texts(
         runtime_allows_update(&current.presentation),
     );
     apply_launch_at_sign_in(ui, windows_settings::query_launch_at_sign_in());
-    refresh_tray_popup(tray_popup, model);
+    if let Some(popup) = tray_popup.upgrade() {
+        sync_tray_live_state(&popup, ui);
+    }
     let feed = model.lock().expect("view model lock").event_feed();
     apply_events(ui, feed);
     load_events(ui.as_weak(), model.clone());
@@ -6816,6 +6897,11 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
         ui.window().scale_factor(),
     ));
     ui.set_node_icon(node_icon.into());
+    ui.set_home_route_name(
+        view_model::home_country_name(ui.get_node_icon().as_str(), &node_name, language::current())
+            .unwrap_or_else(|| view_model::home_route_label(&node_name))
+            .into(),
+    );
     ui.set_node_name(node_name.into());
     ui.set_has_profile(presentation.has_profile);
     ui.set_primary_label(SharedString::from(presentation.primary_label));
@@ -6910,7 +6996,7 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
             .service_logo_path
             .as_deref()
             .and_then(|path| cache.image_for_path(path, QUOTA_LOGO_PX, scale));
-        let profiles = snapshot
+        let mut profiles = snapshot
             .profiles
             .profiles
             .iter()
@@ -6923,6 +7009,8 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
                     id: profile.id.clone().into(),
                     title: profile.title.clone().into(),
                     usage: profile.usage.clone().into(),
+                    traffic_used: profile.quota.used.clone().into(),
+                    traffic_limit: profile.quota.limit.clone().into(),
                     expiry: profile.expiry.clone().into(),
                     active: profile.active,
                     available: profile.available,
@@ -6942,10 +7030,12 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
                     unlimited: profile.quota.used_permille.is_none(),
                     quota_tone: profile.quota.tone.into(),
                     expired: profile.quota.expired,
+                    expires_soon: profile.quota.expires_soon,
                     quota_tooltip: profile.quota.tooltip.as_str().into(),
                 }
             })
             .collect::<Vec<_>>();
+        profiles.sort_by_key(|profile| !profile.active);
         (service_logo, profiles)
     });
     ui.set_has_service_logo(service_logo.is_some());
@@ -7010,6 +7100,8 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
     ui.set_diagnostics_tun_value(snapshot.diagnostics.tun.value.clone().into());
     ui.set_diagnostics_tun_tone(snapshot.diagnostics.tun.tone.clone().into());
     ui.set_diagnostics_loading(snapshot.diagnostics.loading);
+    ui.set_diagnostics_availability(snapshot.diagnostics.availability.into());
+    ui.set_diagnostics_service_mode(snapshot.diagnostics.service_mode);
     ui.set_latency_check_loading(snapshot.latency.loading);
     ui.set_latency_check_available(snapshot.latency.available);
     ui.set_latency_check_error(snapshot.latency.error.clone().unwrap_or_default().into());
@@ -7043,15 +7135,13 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
     );
 }
 
-/// Logical sizes of the image slots in app.slint and tray_popup.slint; images are resampled
+/// Logical sizes of shared image slots; images are resampled
 /// to exactly these (times the scale factor) by `crisp_image`.
 const QUOTA_LOGO_PX: f32 = 12.0;
 const PROFILE_LOGO_PX: f32 = 18.0;
 const GROUP_TAB_ICON_PX: f32 = 15.0;
 const ROUTE_ROW_ICON_PX: f32 = 22.0;
 const EXIT_LINE_ICON_PX: f32 = 14.0;
-const TRAY_SEGMENT_ICON_PX: f32 = 14.0;
-const TRAY_ROW_ICON_PX: f32 = 20.0;
 
 /// A group's (or group-node's) downloaded icon when there is one, else the emoji image.
 fn catalog_icon_image(
@@ -7095,10 +7185,6 @@ fn sync_rows<T: Clone + PartialEq + 'static>(
 /// Latency of the exit shown on the home toggle, when the visible catalog holds
 /// it as the selected node; empty otherwise (never a placeholder like "—").
 fn apply_catalog(ui: &AppWindow, catalog: &CatalogPresentation) {
-    // Keep open search results in step with catalog and latency updates.
-    if ui.get_route_search_open() {
-        apply_route_search(ui, catalog, ui.get_route_search_query().as_str());
-    }
     let scale = ui.window().scale_factor();
     let groups = catalog
         .groups
@@ -7120,41 +7206,101 @@ fn apply_catalog(ui: &AppWindow, catalog: &CatalogPresentation) {
             }
         })
         .collect::<Vec<_>>();
-    let nodes = catalog
-        .nodes
-        .iter()
-        .map(|node| {
+    let account_id = ui.get_account_profile_id();
+    let bindings = view_model::home_mode_bindings(
+        catalog,
+        !account_id.is_empty() && account_id == ui.get_active_profile_id(),
+    );
+    let modes = (0..view_model::HOME_MODE_COUNT)
+        .map(|index| {
+            let Some((group, node)) =
+                bindings.and_then(|(group, modes)| modes[index].map(|node| (group, node)))
+            else {
+                return UiHomeMode::default();
+            };
+            UiHomeMode {
+                group_id: group.id.as_str().into(),
+                node_id: node.id.as_str().into(),
+                selected: node.selected,
+                latency: node
+                    .delay_ms
+                    .map(|delay| delay.to_string().into())
+                    .unwrap_or_default(),
+                latency_tone: node.latency_tone.as_str().into(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let route_mode = view_model::home_mode_alias(ui.get_node_name().as_str())
+        .filter(|index| !modes[*index].node_id.is_empty())
+        .map_or(-1, |index| index as i32);
+    ui.set_home_route_mode(route_mode);
+    if let Some(modes) = sync_rows(ui.get_home_modes(), modes, |mode| mode.node_id.clone()) {
+        ui.set_home_modes(modes);
+    }
+
+    // Keep the country list independent of the selected group. Route search still
+    // uses every group in the catalog, including routes excluded from this list.
+    let mut nodes = Vec::new();
+    for group in &catalog.search_groups {
+        let primary = catalog.primary_group_id.as_ref() == Some(&group.id);
+        if !primary && catalog.primary_group_id.is_some() {
+            continue;
+        }
+        for node in &group.nodes {
+            if primary
+                && bindings
+                    .is_some_and(|(_, modes)| modes.iter().flatten().any(|mode| mode.id == node.id))
+            {
+                continue;
+            }
             let display = derive_catalog_display(&node.label, CatalogDisplayKind::Node);
-            UiCatalogNode {
+            let country =
+                view_model::home_country_name(&display.icon, &display.label, language::current());
+            if country.is_none() && !view_model::home_country_flag(&display.icon) {
+                continue;
+            }
+            nodes.push(UiCatalogNode {
                 id: node.id.clone().into(),
+                group_id: group.id.as_str().into(),
                 icon_image: catalog_icon_image(
                     node.icon_id.as_deref(),
                     &display.icon,
                     ROUTE_ROW_ICON_PX,
                     scale,
                 ),
-                icon: display.icon.into(),
                 icon_loading: node.icon_pending,
-                label: display.label.into(),
-                selected: node.selected,
+                label: country
+                    .unwrap_or_else(|| view_model::home_route_label(&display.label))
+                    .into(),
+                selected: node.selected
+                    && (primary || catalog.selected_group_id.as_ref() == Some(&group.id)),
                 latency_text: node.latency_text.clone().into(),
                 latency_tone: node.latency_tone.clone().into(),
                 measuring: node.measuring,
-            }
-        })
-        .collect::<Vec<_>>();
+                icon: display.icon.into(),
+            });
+        }
+    }
     ui.set_catalog_dumb_mode(catalog.dumb_mode);
     ui.set_node_latency(catalog.exit_latency_text.clone().into());
     if let Some(groups) = sync_rows(ui.get_catalog_groups(), groups, |group| group.id.clone()) {
         ui.set_catalog_groups(groups);
     }
-    if let Some(nodes) = sync_rows(ui.get_catalog_nodes(), nodes, |node| node.id.clone()) {
+    if let Some(nodes) = sync_rows(ui.get_catalog_nodes(), nodes, home_row_id) {
         ui.set_catalog_nodes(nodes);
     }
     ui.set_catalog_loading(catalog.loading);
     ui.set_catalog_selection_enabled(catalog.selection_enabled);
     ui.set_catalog_selection_pending(catalog.selection_pending);
     ui.set_catalog_error(catalog.error.clone().unwrap_or_default().into());
+    ui.set_route_search_loading(catalog.loading && catalog.search_groups.is_empty());
+    if ui.get_route_search_open() {
+        apply_route_search(ui, ui.get_route_search_query().as_str());
+    }
+}
+
+fn home_row_id(node: &UiCatalogNode) -> SharedString {
+    format!("{}:{}", node.group_id, node.id).into()
 }
 
 #[cfg(test)]
@@ -7306,88 +7452,46 @@ mod window_tests {
     }
 
     #[test]
-    fn branded_tray_popup_source_contract() {
-        let app = include_str!("../ui/app.slint");
-        let popup = include_str!("../ui/tray_popup.slint").replace("\r\n", "\n");
-        let rust = include_str!("main.rs");
-
-        for required in [
-            "export { TrayPopup, TrayMenuRow } from \"tray_popup.slint\";",
+    fn branded_tray_popup_uses_shared_home_models_and_design_tokens() {
+        let popup = include_str!("../ui/tray_popup.slint");
+        let rust = include_str!("main.rs")
+            .split_whitespace()
+            .collect::<String>();
+        for expected in [
             "export component TrayPopup inherits Window",
             "no-frame: true;",
             "always-on-top: true;",
-            "import \"../assets/fonts/Twemoji.Mozilla.ttf\";",
-            "icon: string,",
-            "detail: string,",
-            "tone: string,",
-            "callback toggle-group(string);",
-            // Header wordmark + subscription, module with switch, segments, list, footer.
             "text: \"TerrieFlow\";",
+            "font-family: Theme.mono-font-family;",
             "connect-card := Rectangle",
-            "card-mesh := Rectangle",
-            "switch-track := Rectangle",
-            "component TraySegment inherits Rectangle",
-            "component TrayNodeRow inherits Rectangle",
-            "show-separator: index < root.node-rows.length - 1;",
-            "component TrayTextAction inherits Rectangle",
-            "TrayInteraction::ShowMenu",
-            "fn sync_tray_live_state(",
-            "place_tray_popup(",
-            ".take(12)",
-            ".take(64)",
+            "routes := ListView",
+            "HomeModeLabels.pro-restricted",
+            "home-v2: true;",
+            "route-selection-pending",
         ] {
-            assert!(
-                app.contains(required) || popup.contains(required) || rust.contains(required),
-                "missing branded tray popup contract: {required}"
-            );
+            assert!(popup.contains(expected), "{expected}");
         }
-        // The old accordion, big connect button and check marks are gone.
-        assert!(!popup.contains("expanded: bool,"));
-        assert!(!popup.contains("TrayConnectAction"));
-        assert!(!popup.contains("M 1 5 L 4.5 8.5 L 11 1.5"));
-        assert!(!rust.contains(concat!("TrayAccordion", "State")));
-        // Optimistic switch, as on the home screen.
-        assert!(popup.contains("root.toggle-intent = root.toggle-on ? \"off\" : \"on\";"));
-        assert!(popup.contains("toggle-intent-expiry := Timer {\n        interval: 8s;"));
-        // Busy ring reads animation-tick() only while busy and motion is allowed.
-        assert!(popup.contains("if root.shown-busy && !root.reduced-motion: Rectangle {"));
-        // The mesh only shows under the pointer.
-        assert!(popup.contains("opacity: self.active ? 1 : 0;"));
-    }
-
-    #[test]
-    fn tray_popup_shows_one_group_with_graded_latency_rows() {
-        let popup = include_str!("../ui/tray_popup.slint").replace("\r\n", "\n");
-        let rust = include_str!("main.rs");
-        // Rust sends only the shown group's nodes; the list has no hidden rows.
-        assert!(rust.contains("if shown_group.as_deref() == Some(group_id.as_str()) =>"));
-        assert!(popup.contains("for node[index] in root.node-rows: TrayNodeRow {"));
-        let row = popup
-            .split("component TrayNodeRow inherits Rectangle")
-            .nth(1)
-            .and_then(|source| source.split("export component TrayPopup").next())
-            .expect("tray node row");
-        assert!(row.contains("height: 44px;"));
-        assert!(row.contains("root.tone == \"success\" ? Theme.accent-green"));
-        assert!(row.contains("root.tone == \"warning\" ? Theme.warning"));
-        assert!(row.contains("root.tone == \"danger\" ? Theme.error"));
-        assert!(row.contains("background: root.selected ? Theme.raised"));
-        assert!(row.contains("if root.show-separator: Rectangle {"));
+        assert!(!popup.contains("toggle-intent"));
+        assert!(!popup.contains("group-rows"));
+        assert!(rust.contains("mirror!(get_mode_rows,set_mode_rows,main.get_home_modes());"));
+        assert!(rust.contains("mirror!(get_node_rows,set_node_rows,main.get_catalog_nodes());"));
+        assert!(
+            rust.contains("ui.invoke_choose_route_search_hit(group_id.into(),node_id.into());")
+        );
     }
 
     #[test]
     fn tray_popup_resizes_from_its_free_edges_and_remembers_the_size() {
         let popup = include_str!("../ui/tray_popup.slint").replace("\r\n", "\n");
         for required in [
-            "min-width: 304px;",
-            "min-height: 460px;",
+            "min-width: 288px;",
+            "min-height: 300px;",
             "max-width: 520px;",
             "max-height: 900px;",
             "v-grip := TouchArea",
             "h-grip := TouchArea",
             "corner-grip := TouchArea",
             "callback resize-drag(length, length);",
-            "if root.has-profile && !root.subscription-unlimited: Rectangle {",
         ] {
             assert!(
                 popup.contains(required),
@@ -7432,12 +7536,12 @@ mod window_tests {
         let window_header = popup
             .split("export component TrayPopup inherits Window")
             .nth(1)
-            .and_then(|source| source.split("in property <string> status-text").next())
+            .and_then(|source| source.split("in property <string> connection-label").next())
             .expect("tray popup window header");
 
-        assert!(window_header.contains("background: Theme.canvas;"));
+        assert!(window_header.contains("background: Theme.popup;"));
         assert!(!window_header.contains("background: transparent;"));
-        assert!(rust.contains("apply_tray_popup_native_rounding(window)"));
+        assert!(rust.contains("apply_native_rounding(window, false)"));
         assert!(shell.contains("DwmSetWindowAttribute"));
         assert!(shell.contains("DWMWA_WINDOW_CORNER_PREFERENCE"));
         assert!(shell.contains("DWMWCP_ROUND"));
@@ -7466,7 +7570,7 @@ mod window_tests {
             .expect("tray popup selection dispatcher");
         assert!(!selection_dispatch.contains("hide_tray_popup"));
         assert!(selection_dispatch.contains("handle_tray_command"));
-        assert!(selection_dispatch.contains("apply_tray_popup_model"));
+        assert!(selection_dispatch.contains("sync_tray_live_state"));
         let main_entry = rust
             .split("fn main()")
             .nth(1)
@@ -7475,7 +7579,7 @@ mod window_tests {
         let compact_main = main_entry.split_whitespace().collect::<String>();
         // Every popup the slot creates gets the focus-loss timer, kept with it.
         assert!(compact_main.contains(
-            "letfocus_timer=wire_tray_popup_focus_loss(&tray_popup,tray_popup_open.clone(),model.clone(),ui.clone(),);Ok((tray_popup,focus_timer))"
+            "letfocus_timer=wire_tray_popup_focus_loss(&tray_popup,tray_popup_open.clone(),ui.clone());Ok((tray_popup,focus_timer))"
         ));
         // The switch keeps the popup open (it goes through the in-place dispatcher),
         // while opening the window and quitting close it.
@@ -7494,28 +7598,24 @@ mod window_tests {
     }
 
     #[test]
-    fn tray_segments_and_rows_use_their_whole_surface_as_the_trigger() {
+    fn tray_mode_and_power_support_keyboard_pointer_and_accessibility() {
         let popup = include_str!("../ui/tray_popup.slint");
         for (component, next) in [
-            (
-                "component TraySegment inherits Rectangle",
-                "component TrayNodeRow inherits Rectangle",
-            ),
-            (
-                "component TrayNodeRow inherits Rectangle",
-                "export component TrayPopup inherits Window",
-            ),
+            ("component QuickModeRow", "component QuickPower"),
+            ("component QuickPower", "export component TrayPopup"),
         ] {
             let source = popup
                 .split(component)
                 .nth(1)
-                .and_then(|rest| rest.split(next).next())
-                .expect("tray component source");
+                .unwrap()
+                .split(next)
+                .next()
+                .unwrap();
             for required in [
-                "FocusScope {",
                 "TouchArea {",
-                "clicked => { root.activated(); }",
+                "root.activated();",
                 "accessible-role: button;",
+                "key-pressed(event)",
             ] {
                 assert!(source.contains(required), "{component}: {required}");
             }
@@ -7584,7 +7684,7 @@ mod window_tests {
             "root.subscription-refresh-pending ? @tr(\"Подписка обновляется\") : @tr(\"Обновить подписку\")",
             "root.refresh-subscription();",
             "accessible-description: @tr(\"{}, осталось {}, {}. Обновлено {}. {}\", root.subscription-title, root.subscription-remaining, root.subscription-days, root.subscription-updated",
-            "announcement-popover := Rectangle",
+            "announcement-popover := NoticeSurface",
             "announcement-copy := Text",
             "routes-heading := HorizontalLayout",
             "route-updated-meta := Text",
@@ -7602,8 +7702,8 @@ mod window_tests {
             .and_then(|source| source.split("announcement-bell := FocusScope").next())
             .expect("subscription refresh action source");
         for unchanged in [
-            "x: parent.chip-width + 4px;",
-            "y: 1px;",
+            "x: parent.width - (root.subscription-announcement-text != \"\" ? 68px : 34px);",
+            "y: -1px;",
             "width: 28px;",
             "height: 28px;",
             "@image-url(\"../assets/title-refresh.svg\")",
@@ -7617,13 +7717,16 @@ mod window_tests {
 
         // Provider notices open from the bell as a popover sized to their text.
         let announcement = ui
-            .split("announcement-popover := Rectangle")
+            .split("announcement-popover := NoticeSurface")
             .nth(1)
             .expect("announcement source");
         // Checkouts with CRLF line endings (and `@tr()` wrappers) make the source longer.
         let announcement = announcement.chars().take(8000).collect::<String>();
-        assert!(announcement.contains("property <bool> shown: root.announcement-open"));
-        assert!(announcement.contains("height: announcement-copy.preferred-height + 50px;"));
+        assert!(announcement.contains("property <bool> shown: root.announcement-visible"));
+        assert!(announcement.contains(
+            "height: Math.min(self.body-limit, announcement-copy.preferred-height) + 50px;"
+        ));
+        assert!(announcement.contains("announcement-scroll := OverlayScroll"));
         assert!(announcement.contains("wrap: word-wrap;"));
         assert!(
             announcement.contains("accessible-description: root.subscription-announcement-text;")
@@ -7632,29 +7735,9 @@ mod window_tests {
             "if root.subscription-announcement-text != \"\": announcement-bell := FocusScope"
         ));
 
-        let routes_header = ui
-            .split("inline-routes := Rectangle")
-            .nth(1)
-            // The heading row only: the search field that shares its slot follows it.
-            .and_then(|source| source.split("route-search-toggle := FocusScope").next())
-            .expect("routes header source");
-        // The bare date ("29.09.2026") next to "Маршруты" read as unexplained.
-        assert!(routes_header.contains(": @tr(\"Обновлено {}\", root.subscription-updated);"));
-        // The separator dot is its own element so both of its gaps are equal.
-        assert!(routes_header.contains("text: \"·\";"));
-        assert!(routes_header.contains("root.subscription-updated-stale ? Theme.warning"));
-        assert!(routes_header.contains("horizontal-alignment: left;"));
-        assert!(!routes_header.contains("horizontal-alignment: right;"));
-        assert!(!routes_header.contains("route-updated-divider := Rectangle"));
-        assert!(!routes_header.contains("commands: \"M 7 1.5"));
-        // Latency progress is shown in place of the timestamp, not as extra chrome.
-        assert!(routes_header.contains("root.latency-check-loading ? @tr(\"Замеряем задержку…\")"));
-        assert!(!routes_header.contains("catalog-selection-queued"));
-        // Connection card lifts on hover and the mesh/rail decoration fades, not pops.
-        assert!(ui.contains("drop-shadow-blur: strip-glow-touch.has-hover ? 20px : 0px;"));
-        assert!(ui.contains("animate drop-shadow-blur, drop-shadow-offset-y, drop-shadow-color { duration: 180ms; easing: ease-out; }"));
-        assert!(ui.contains("animate opacity { duration: 260ms; easing: ease-out; }"));
-        assert!(ui.contains("animate opacity, background { duration: 260ms; easing: ease-out; }"));
+        assert!(ui.contains("route-updated-meta := Text"));
+        assert!(ui.contains("root.subscription-updated-stale ? Theme.warning"));
+        assert!(ui.contains("root.latency-check-loading ? @tr(\"Замеряем задержку…\")"));
         // Speedtest button beside search: same 32x36 hit area, accent ring only while loading.
         let speedtest = ui
             .split("latency-check-toggle := FocusScope")
@@ -8018,8 +8101,8 @@ mod window_tests {
             "profile-menu := Rectangle",
             "profile-scroll := OverlayScroll",
             "Подписок пока нет",
-            "Удалить подписку?",
-            "До 100 подписок · выбран только один локальный профиль · ссылки хранятся только на этом устройстве",
+            "Удалить подписку и её маршруты с этого компьютера?",
+            "До 100 подписок · ссылки хранятся только на этом устройстве",
             "Изменить URL",
             "root.settings-section == \"updates\"",
             "profile-menu-keyboard-open",
@@ -8037,7 +8120,7 @@ mod window_tests {
         }
         assert!(!ui.contains("label: \"Профили\";"));
 
-        // The switcher is the title-bar chip: transparent at rest, tinted on hover/open.
+        // The v2 title chip has a panel surface and uses the focus token on open.
         assert!(!ui.contains("profile-menu-reserve"));
         let switcher = ui
             .split("subscription-chip := Rectangle")
@@ -8048,12 +8131,14 @@ mod window_tests {
                     .next()
             })
             .expect("title subscription switcher source");
-        // Variant C: a quiet chip (no pill) with the traffic ring, the logo in its
-        // spot during the refresh motion, and the compact quota after the name.
-        assert!(switcher.contains(
-            "background: root.profile-menu-open ? #ffffff14 : chip-touch.has-hover ? #ffffff0d : transparent;"
-        ));
-        assert!(switcher.contains("border-radius: 6px;"));
+        // Preserve the traffic ring, refresh feedback and compact quota.
+        assert!(
+            switcher.contains(
+                "background: chip-touch.has-hover ? Theme.control-surface : Theme.panel;"
+            )
+        );
+        assert!(switcher.contains("border-radius: 8px;"));
+        assert!(switcher.contains("border-color: shelf-open-focus.has-focus || root.profile-menu-open ? Theme.focus : Theme.line;"));
         assert!(switcher.contains("chip-ring := QuotaRing"));
         assert!(switcher.contains("chip-spinner := Path"));
         assert!(switcher.contains("chip-logo := QuotaLogo"));
@@ -8073,7 +8158,7 @@ mod window_tests {
             .expect("animated profile popover source");
         // The menu hangs under the title chip, left-aligned with it.
         for required in [
-            "x: root.navigation-collapsed ? -8px : 8px;",
+            "x: Math.max(8px, root.subscription-anchor - root.effective-rail-width);",
             "width: Math.min(320px, parent.width - 16px);",
             "height: Math.min(parent.height - 8px, root.profile-menu-content-height);",
             "opacity: root.profile-menu-open ? 1 : 0;",
@@ -8108,7 +8193,7 @@ mod window_tests {
         assert!(main.contains("slint::invoke_from_event_loop"));
         assert!(main.contains("set_active_profile_hint(active_id.clone())"));
         assert!(main.contains("capture_current(&model)"));
-        assert!(main.contains("apply_ready_hints_after_catalog(&mut model)"));
+        assert!(main.contains("apply_ready_hints_after_catalog(&mut model, catalog_succeeded)"));
         for route in [
             "GET\" -and $path -eq \"/v1/subscriptions",
             "PUT\" -and $path -match '^/v1/subscriptions/([^/]+)/activate$'",
@@ -8426,9 +8511,8 @@ mod window_tests {
             "callback cancel-update-restart()",
             "Скачаем обновление, не отключая VPN.",
             "Туннель остановится только после загрузки.",
-            "label: @tr(\"Обновить и перезапустить\")",
-            "label: @tr(\"Отмена\")",
-            "update-modal-focus := FocusScope",
+            "confirm-label: @tr(\"Обновить и перезапустить\")",
+            "if root.visible-modal == \"update\": ConfirmationDialog",
             "focus-epoch: root.update-confirm-focus-serial;",
         ] {
             assert!(
@@ -8519,7 +8603,7 @@ mod window_tests {
         let renderer = include_str!("renderer_fallback.rs");
         assert_eq!(
             renderer
-                .matches("with_winit_window_attributes_hook(crate::tray_popup_window_attributes)")
+                .matches("with_winit_window_attributes_hook(crate::windows_window_attributes)")
                 .count(),
             2
         );
@@ -8532,7 +8616,7 @@ mod window_tests {
         let helper = source
             .split("fn hide_window_to_tray(")
             .nth(1)
-            .and_then(|source| source.split("fn apply_tray_popup_model").next())
+            .and_then(|source| source.split("fn sync_tray_live_state").next())
             .expect("tray hide helper");
         let helper = helper
             .split("#[cfg(not(target_os = \"linux\"))]")
@@ -8569,7 +8653,7 @@ mod window_tests {
             "\"subscriptions\" => Some(VisiblePage::Subscriptions)",
             "Subscriptions,",
             "if root.visible-page == \"settings\": Rectangle {",
-            "if (root.settings-section == \"updates\") {",
+            "running: root.settings-section == \"updates\";",
         ] {
             assert!(
                 ui.contains(required) || rust.contains(required) || preferences.contains(required),
@@ -8587,8 +8671,21 @@ mod window_tests {
         assert!(ui.contains("in-out property <string> profile-edit-id;"));
         assert!(ui.contains("in-out property <string> profile-edit-draft;"));
         assert!(ui.contains("root.replace-profile-source(profile.id, root.profile-edit-draft);"));
-        // Expiry first: at the minimum width the elide must eat the usage, not the expiry.
-        assert!(ui.contains("profile.expiry + \" · \" + profile.usage"));
+        // Separate metrics keep expiry visible even when the usage is long.
+        let metrics = ui
+            .split_once("y: settings-profile-row.active-metrics-y;")
+            .unwrap()
+            .1
+            .split_once("y: settings-profile-row.row-body;")
+            .unwrap()
+            .0;
+        let expiry = metrics
+            .find("root.account-access-end-date-display : profile.expiry;")
+            .unwrap();
+        let used = metrics.find("value: profile.traffic-used;").unwrap();
+        let limit = metrics.find("value: profile.traffic-limit;").unwrap();
+        assert!(expiry < used && used < limit);
+        assert!(metrics.contains("used: profile.unlimited ? -1 : profile.used-fraction;"));
         assert!(ui.contains("accessible-label: @tr(\"Изменить URL {}\", profile.title)"));
         assert!(ui.contains("@image-url(\"../assets/edit.svg\")"));
         let edit_control = ui
@@ -8984,12 +9081,13 @@ mod window_tests {
             .split("visual-frame := FocusScope {")
             .nth(1)
             .and_then(|source| source.split("key-pressed(event)").next())
-            .expect("inset visual frame");
+            .expect("visual frame");
+        assert!(slint.contains("frame-inset: root.native-frame || root.maximized ? 0px : 1px;"));
         assert!(slint.contains("private property <length> resize-border: 6px;"));
-        assert!(visual_frame.contains("x: root.resize-border;"));
-        assert!(visual_frame.contains("y: root.resize-border;"));
-        assert!(visual_frame.contains("width: parent.width - 2 * root.resize-border;"));
-        assert!(visual_frame.contains("height: parent.height - 2 * root.resize-border;"));
+        assert!(visual_frame.contains("x: root.frame-inset;"));
+        assert!(visual_frame.contains("y: root.frame-inset;"));
+        assert!(visual_frame.contains("width: parent.width - 2 * root.frame-inset;"));
+        assert!(visual_frame.contains("height: parent.height - 2 * root.frame-inset;"));
         assert!(slint.contains("in property <string> preference-error;"));
         assert!(slint.contains("text: root.preference-error"));
         for edge in ["n", "ne", "e", "se", "s", "sw", "w", "nw"] {
@@ -9427,10 +9525,14 @@ mod window_tests {
         assert!(ui.contains("root.update-banner-dismissed-for = root.update-toast-key"));
         // A running update is only hidden (it goes on, and shows in Settings), never offered
         // again; after an update the same place confirms the new version once.
-        assert!(ui.contains(
-            "if update-toast.running: BannerAction {\n                                label: @tr(\"Скрыть\");"
-        ));
-        assert!(ui.contains("if root.update-in-progress: VerticalLayout {"));
+        assert!(ui.contains("label: update-toast.running ? @tr(\"Скрыть\") : @tr(\"Позже\");"));
+        let settings = ui
+            .split("updates-caption := SettingsCaption")
+            .nth(1)
+            .and_then(|section| section.split("danger-settings := VerticalLayout").next())
+            .expect("settings update section");
+        assert!(settings.contains("if root.update-in-progress:"));
+        assert!(settings.contains("progress: root.update-progress;"));
         assert!(ui.contains("@tr(\"Обновлено до {}\", root.update-done-version)"));
         assert!(ui.contains("activated => { root.update-done-dismissed = true; }"));
         assert!(ui.contains("root.update-action();"));
@@ -9588,21 +9690,18 @@ mod window_tests {
         const ENTER: &str = "cubic-bezier(0.22, 1, 0.36, 1)";
         // The conflict banner is a card with quiet text actions and a one-shot enter.
         let card = ui
-            .split("conflict-card := Rectangle {")
+            .split("conflict-card := NoticeSurface {")
             .nth(1)
             .expect("conflict card");
         let card = card.chars().take(900).collect::<String>();
-        assert!(card.contains(
-            "background: @linear-gradient(135deg, Theme.surface 0%, Theme.elevated 100%);"
-        ));
-        assert!(card.contains("border-radius: 14px;"));
+        assert!(card.contains("tone: \"danger\";"));
         assert!(card.contains(&format!(
             "animate opacity {{ duration: 240ms; easing: {ENTER}; }}"
         )));
         // The update notice is a bottom-right toast that never pushes the routes.
         assert!(!ui.contains("update-banner := Rectangle"));
         let toast = ui
-            .split("update-toast := Rectangle {")
+            .split("update-toast := NoticeSurface {")
             .nth(1)
             .expect("update toast");
         let toast = toast.chars().take(9000).collect::<String>();
@@ -9612,9 +9711,9 @@ mod window_tests {
             "y: parent.height - self.height - 16px + self.motion;",
             "property <length> motion: root.reduced-motion ? 0px",
             ": root.update-banner-entering ? 16px",
-            "visible: self.opacity > 0;",
-            "border-color: update-toast-hover.has-hover ? #3a414b : Theme.line;",
-            "filled: true;",
+            "visible: self.shown && self.opacity > 0;",
+            "floating: true;",
+            "NoticeIcon {",
             "label: root.update-action-label != \"\" ? root.update-action-label : @tr(\"Подробнее\");",
             "root.update-banner-dismissed-for = root.update-toast-key;",
             "UpdateProgressBar {",
@@ -9626,14 +9725,8 @@ mod window_tests {
         )));
         // Below the popovers in z-order: declared before the profile menu.
         assert!(
-            ui.find("update-toast := Rectangle").unwrap()
+            ui.find("update-toast := NoticeSurface").unwrap()
                 < ui.find("profile-menu := Rectangle").unwrap()
-        );
-        // The connect knob slides with a soft overshoot.
-        assert!(
-            ui.contains(
-                "animate x { duration: 260ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }"
-            )
         );
         assert!(ui.contains("banner-enter := Timer {\n        interval: 16ms;"));
         assert!(ui.contains("if (root.update-toast-shown && !root.reduced-motion) {"));
@@ -9641,21 +9734,19 @@ mod window_tests {
         assert!(ui.contains("component TextAction inherits Rectangle {"));
         // The conflict card grows with its message instead of a fixed worst case.
         assert!(ui.contains(
-            "height: Math.max(72px, conflict-title.preferred-height + conflict-copy.preferred-height + 30px);"
+            "height: Math.max(48px, conflict-title.preferred-height + conflict-copy.preferred-height + 22px);"
         ));
         // A failed catalog is a card with a retry wired to the regular load.
         assert!(ui.contains("if root.catalog-error != \"\": catalog-error-card := Rectangle {"));
         assert!(ui.contains("activated => { root.retry-catalog(); }"));
         assert!(ui.contains("visible: root.catalog-error == \"\";"));
         assert!(rust.contains("ui.on_retry_catalog(move || {"));
-        // Connection module tones: busy is blue, a failed connect reads its reason in red.
-        assert!(ui.contains(": root.shown-busy ? #159fff59\n                            : root.shown-tone == \"success\" ? #18dfa159"));
-        assert!(ui.contains("source: root.shown-busy ? @image-url(\"../assets/shield.svg\")"));
-        assert!(
-            ui.contains("color: root.shown-tone == \"danger\" ? #f0a3a3 : Theme.text-secondary;")
-        );
-        // A switch held by background work still takes a press (`primary-queueable`).
-        assert!(ui.contains("opacity: root.primary-pressable || root.shown-busy ? 1 : 0.4;"));
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(hero.contains("width: root.compact ? 100px : 112px;"));
+        assert!(hero.contains("transform-rotation: root.reduced-motion ? 0deg"));
+        assert!(hero.contains("root.busy ? Theme.warning"));
+        assert!(hero.contains("root.failed ? Theme.error"));
+        assert!(ui.contains("available: root.primary-pressable && !root.profile-menu-open;"));
         assert!(ui.contains(
             "private property <bool> primary-pressable: root.primary-enabled || root.primary-queueable;"
         ));
@@ -9672,18 +9763,20 @@ mod window_tests {
         ] {
             assert!(app.contains(property), "{property}");
         }
-        // "Group → real node": the selected group leads (muted when a real node
-        // follows), an arrow points at the node the group is actually using.
-        let group = app
-            .find("text: root.node-name; color: root.exit-now-name != \"\" ? Theme.text-muted")
-            .expect("group");
-        let arrow = app
-            .find("if root.exit-now-name != \"\": Text { text: \"→\";")
-            .expect("arrow");
-        let node = app
-            .find("if root.exit-now-name != \"\": Text { horizontal-stretch: 0; max-width: 160px; text: root.exit-now-name;")
-            .expect("real node");
-        assert!(group < arrow && arrow < node);
+        // Only a confirmed country can lead. Keep the selected route as the fallback.
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(main.contains("view_model::home_country_name(&icon, &name, language::current())"));
+        assert!(app.contains(
+            "route: root.home-route-mode >= 0 ? HomeModeLabels.title(root.home-route-mode)"
+        ));
+        assert!(app.contains("resolved-route: root.toggle-on && root.home-exit-name != self.route ? root.home-exit-name : \"\";"));
+        let country = hero
+            .find("text: root.resolved-route != \"\" ? root.resolved-route : root.route;")
+            .unwrap();
+        let mode = hero
+            .find("if root.resolved-route != \"\": Text { text: root.route;")
+            .unwrap();
+        assert!(country < mode);
         assert!(!app.contains("text: \"Выход\";"));
         // The name crossfades in on change via a one-frame flag, gated by reduced motion.
         assert!(app.contains("exit-now-enter := Timer {\n        interval: 16ms;\n        running: root.exit-now-entering;"));
@@ -9961,20 +10054,19 @@ mod window_tests {
         assert!(ui.contains("callback confirm-deep-link();"));
         assert!(ui.contains("callback cancel-deep-link();"));
         let modal = ui
-            .split("if root.deep-link-confirm-open: Rectangle")
+            .split("if root.visible-modal == \"import\": ConfirmationDialog")
             .nth(1)
-            .and_then(|block| block.split("// A taskbar restore").next())
+            .and_then(|block| block.split("// «Сохранить лог»").next())
             .expect("deep-link confirmation overlay");
-        assert!(modal.contains("background: #05070bc7;"));
-        assert!(modal.contains("text: root.deep-link-confirm-host;"));
-        assert!(modal.contains("label: @tr(\"Отмена\");"));
-        assert!(modal.contains("label: @tr(\"Добавить\");"));
+        let surface = include_str!("../ui/feedback_v2.slint");
+        assert!(surface.contains("background: Theme.scrim;"));
+        assert!(modal.contains("detail: root.deep-link-confirm-host;"));
+        assert!(surface.contains("label: @tr(\"Отмена\");"));
+        assert!(modal.contains("confirm-label: @tr(\"Добавить\");"));
         assert!(!modal.contains("root.subscription-draft"));
-        assert!(modal.contains("key-pressed(event)"));
+        assert!(surface.contains("capture-key-pressed(event)"));
         assert!(modal.contains("root.cancel-deep-link();"));
-        assert!(ui.contains(
-            "enabled: !root.deep-link-confirm-open && !root.update-confirm-open && !root.log-range-open && !root.account-email-login-open;"
-        ));
+        assert!(ui.contains("enabled: root.visible-modal == \"\";"));
 
         let rust = include_str!("main.rs");
         let queue = rust
@@ -9998,16 +10090,14 @@ mod window_tests {
             .expect("background frame keyboard handlers");
         assert!(background.contains("capture-key-pressed(event)"));
         assert!(background.contains("capture-key-released(event)"));
-        assert!(background.contains("if (root.deep-link-confirm-open)"));
+        assert!(background.contains("if (root.visible-modal == \"import\")"));
         assert!(background.contains("root.deep-link-focus-serial += 1;"));
         assert!(
             background.contains(
                 "if (event.text == Key.Escape) { root.cancel-deep-link(); return accept; }"
             )
         );
-        assert!(
-            ui.contains("if root.update-confirm-open && !root.deep-link-confirm-open: Rectangle")
-        );
+        assert!(ui.contains("if root.visible-modal == \"update\": ConfirmationDialog"));
 
         let worker = include_str!("main.rs");
         assert!(worker.contains("apply_delete_focus_completion(&ui"));

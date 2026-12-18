@@ -230,7 +230,9 @@ fn handle_connection<C: Cores>(
                 code: BrokerErrorCode::AuthenticationFailed,
             },
         );
-        unsafe { DisconnectNamedPipe(pipe) };
+        // This instance is never reused. Let its OwnedHandle close on return:
+        // DisconnectNamedPipe discards an unread refusal, and FlushFileBuffers
+        // would let an untrusted client block the thread by never reading.
         return;
     };
     let mut pending = Some(first);

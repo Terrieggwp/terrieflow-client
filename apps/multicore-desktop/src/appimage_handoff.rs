@@ -260,7 +260,10 @@ mod tests {
         assert!(ui.contains(
             "handoff-toast-visible:root.handoff-notice-for!=\"\"&&root.handoff-notice-for!=root.handoff-notice-seen;"
         ));
-        // Stacked above the update toast instead of overlapping it.
-        assert!(ui.contains("above:update-toast.shown?update-toast.height+10px:0px;"));
+        // A single display slot defers the handoff while an update or critical alert wins.
+        assert!(ui.contains(r#"root.update-toast-shown&&(root.update-failed||!root.home-critical)?"update":root.home-critical?"":root.handoff-toast-visible?"handoff":root.service-toast-visible?"service":"";"#));
+        for kind in ["update", "handoff", "service"] {
+            assert!(ui.contains(&format!("shown:root.visible-toast==\"{kind}\";")));
+        }
     }
 }

@@ -18,6 +18,10 @@ Assert-True (Test-Path -LiteralPath $DefinitionPath -PathType Leaf) 'installer d
 Assert-True (Test-Path -LiteralPath $BuilderPath -PathType Leaf) 'installer builder must exist'
 
 $definition = Get-Content -Raw -LiteralPath $DefinitionPath
+Assert-True ($definition.Contains('#if AppVersion != "1.0.0"') -and
+    $definition.Replace("`r", "").Contains("#ifdef AllowCleanData`nName: `"cleandata`"") -and
+    $definition.Replace("`r", "").Contains("#ifdef AllowCleanData`n    if WizardIsTaskSelected('cleandata')")) `
+    'bootstrap installation must exclude cleanup UI and deletion code'
 $builder = Get-Content -Raw -LiteralPath $BuilderPath
 $installedUpdateSmoke = Get-Content -Raw -LiteralPath $InstalledUpdateSmokePath
 & (Join-Path $PSScriptRoot 'test-installer-shortcut-state.ps1')
