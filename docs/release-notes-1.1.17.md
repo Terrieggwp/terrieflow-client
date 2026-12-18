@@ -1,8 +1,7 @@
-# TerrieFlow Client 1.1.17 — Windows beta
+# TerrieFlow Client 1.1.17 — internal Windows test build
 
-TerrieFlow Client 1.1.17 is the first Windows beta prepared from the stable
-TerrieFlow interface line. The later experimental Claude redesign is not part
-of this release.
+Historical test evidence only. This build was never a public release.
+It does not certify the 1.0.0 candidate.
 
 ## What changed
 
@@ -28,8 +27,6 @@ of this release.
 - Windows x64 is the beta release target.
 - Existing local profiles, account sessions and subscription state are retained
   during a normal update.
-- `release.txt` remains at `1.1.15` until the 1.1.17 release is actually
-  published, so unreleased clients do not advertise a nonexistent update.
 
 ## Verification and downloads
 

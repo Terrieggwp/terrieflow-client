@@ -246,7 +246,7 @@ mod tests {
     fn the_service_offer_toast_follows_the_card_and_is_declined_for_good() {
         let ui: String = include_str!("../ui/app.slint").split_whitespace().collect();
         assert!(ui.contains(
-            "service-toast-visible:root.service-card-visible&&root.has-profile&&!root.service-offer-dismissed;"
+            "service-toast-visible:root.service-card-visible&&root.has-profile&&!root.service-offer-dismissed&&root.visible-page!=\"settings\"&&root.visible-page!=\"status\"&&root.visible-page!=\"troubleshoot\";"
         ));
         assert!(ui.contains("\"Мгновенноеподключение\""));
         assert!(ui.contains("\"Установитеслужбу—VPNбудетвключатьсябеззапросаправ\""));

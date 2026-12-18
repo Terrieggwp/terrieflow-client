@@ -21,7 +21,8 @@
 ## Release workflow architecture
 
 The manually dispatched **Prepare Windows x64 release** workflow accepts a numeric
-tag and a `publish` boolean. It does not run for pull requests or untrusted refs.
+tag and a `publish` boolean. Select that same tag as the dispatch ref.
+The job rejects a branch, a fork or a mismatched tag before checkout.
 
 The `prepare` job has `contents: read` and `actions: read` only. It checks out the
 requested tag, verifies that the tag resolves to the checked-out commit, requires
@@ -33,17 +34,20 @@ and release-note checks.
 
 The prepared candidate is a short-lived Actions artifact used only to hand the
 verified files to the `publish` job. `CANDIDATE-SHA256SUMS.txt` covers every file in
-that handoff. The `publish` job downloads the exact named artifact, rejects missing,
-extra, duplicate, or hash-mismatched files, and only then receives `contents: write`
-inside the protected `terrieflow-release` environment. The Git repository, not an
-Actions artifact, is the durable source of the pinned Skia dependency.
+that handoff. Its digest is passed separately as a prepare job output.
+The environment-gated publish job checks out the same SHA, validates the handoff,
+and passes the write token only to the publisher. A dispatch with publish=true
+builds a fresh candidate. Compare it to the approved dry run **before** allowing
+publication. Without a trusted reviewer to hold the job, use publish=false only
+until the owner has explicitly reviewed this limitation and the publication gate.
+No independent approval is implied by a wait timer.
 
 ## Prepare
 
 1. Run the full test suite and secret/history audit on the exact release commit.
 2. Confirm `Cargo.toml`, `Cargo.lock`, installer default, tag, and release notes use
    the same numeric version.
-3. Complete the physical-machine install/upgrade check and retain sanitized evidence.
+3. Complete the [isolated Windows acceptance matrix](windows-1.0.0-validation.md) and retain sanitized evidence.
 4. Merge the reviewed release PR only after owner approval.
 5. Create the numeric tag on the approved `main` commit only after separate owner
    approval.
@@ -54,57 +58,62 @@ Actions artifact, is the durable source of the pinned Skia dependency.
    investigation and may require another physical-machine test.
 8. Stop and obtain explicit owner approval before `publish=true`.
 
-## Initial publication exception for 1.1.17
+## Bootstrap and migration to 1.0.0
 
-The first public release has no earlier public TerrieFlow release from which a real
-network updater E2E can start. Therefore the normal pre-publication updater gate
-below cannot be satisfied for `1.1.17` alone. The initial channel is established in
-this strict order:
+Internal 1.1.17 sorts above 1.0.0. Never force a downgrade or change the numeric
+comparison. On a disposable Windows x64 snapshot, disconnect and exit 1.1.17,
+install 1.0.0 over it in the same scope/path, and confirm the same AppId and
+current directory. Test per-user and service installs separately. The 1.0.0
+installer excludes the clean-data task and its deletion code. Do not uninstall
+or change install mode. Verify the same Windows identity, Credential Manager
+session, profiles, route choices, preferences, autostart, tray and Quick Panel.
+Test a clean install too. Never use live customer data.
 
-1. Physically test the `1.1.17` candidate, including install over the prior RC and
-   preservation of authorization, subscriptions, settings, Quick Panel, tray, VPN,
-   TUN, routes, connections, and autostart.
-2. Publish `1.1.17` only after prepare inspection, repository protections, and
-   explicit owner approval.
-3. Verify anonymous repository/release/API access, downloads, hashes, updater
-   repository identity, and absence of GitHub HTTP 404 responses.
-4. In a later, separately approved development stage, prepare and publish `1.1.18`.
-5. Perform the real updater E2E from public `1.1.17` to public `1.1.18`, including
-   digest/architecture checks, restart, preserved state, and rollback/refusal tests.
-6. Announce the public beta only after that E2E succeeds.
+The existing 1.1.15 hint predates this public numbering scheme. Before publication
+1.0.0 sees this hint as newer and consults the Releases API. HTTP 404 means a failed check. The hint alone cannot trigger an update to 1.1.15. A manual check always queries
+the API. A hint can suppress a background request but never authorizes installation.
 
-This is a one-time bootstrap exception. It does not waive the updater E2E gate for
-`1.1.18` or any later release.
+## 1.0.0 to 1.0.1 acceptance
 
-## Required updater E2E test after the initial release
-
-On an isolated Windows x64 test machine:
-
-1. Install the currently published version through its official installer.
-2. Confirm the client is compiled for `Terrieggwp/terrieflow-client` and has no
-   embedded token.
-3. Publish the reviewed next candidate through the exact production release path
-   only after explicit approval.
-4. Trigger the in-app update and verify download, digest/architecture checks,
-   application restart, preserved account/profile state, and the displayed version.
-5. Exercise an intentionally invalid package in a controlled non-production fixture
-   and verify refusal/rollback without data loss.
-6. Save non-secret evidence: versions, hashes, exit status, and sanitized
-   screenshots/logs.
-
-A local installer smoke test is useful but does not replace this network E2E test.
-Except for the one-time `1.1.17` bootstrap procedure above, publication is blocked
-until the real update path succeeds.
+1. Before publication, run updater unit tests with synthetic latest-release JSON,
+   loopback HTTP, truncation, corrupt bytes, mismatched tag, architecture and
+   wrong repository. Run the offline helper simulation. Never redirect a production
+   client to a test host.
+2. On a disposable clean Windows runner run the installed-update smoke.
+   It installs per-user, substitutes an inert client and checks the helper, startup
+   handshake, two mock profiles, preferences, file boundaries and uninstall.
+   It cannot certify real authentication, UAC, VPN, UI or GitHub connectivity.
+3. For the first release there is no previous public client. Only 1.0.0 may
+   bootstrap after the offline checks, isolated migration tests and full regression.
+   Verify anonymous discovery of 1.0.0 before considering a subsequent release.
+4. Only with separate approval prepare a genuine 1.0.1. Test its ZIP and installer
+   offline first. A real network test requires its own approved full public
+   release. Do not use a draft, prerelease, token or temporary production mirror
+   as the public endpoint. A release marked latest can be detected immediately
+   even before release.txt changes.
+5. On isolated installed 1.0.0 verify the manual update offer, size and digest,
+   user confirmation, download progress, orderly tunnel shutdown, restart into
+   1.0.1 and one-time success message. Verify sign-in, both profiles, theme,
+   autostart, service, proxy/TUN, a fresh connection, routes and disconnect.
+   Repeat interrupted transfer, damaged ZIP and failed startup with fixtures only.
+   Retain sanitized hashes, versions and exit codes. Stop announcements on failure.
 
 ## Publish
 
-After explicit owner approval, rerun the workflow with `publish=true`. The publish
-job must pass the configured `terrieflow-release` environment rules. It publishes
-only the fixed asset list and updates `release.txt` only after the GitHub Release is
-successfully created. Verify the latest-release page, Releases API, anonymous
-downloads, and published SHA-256 values before announcing anything.
+After separate approval for the exact tag, run publish=true through
+`terrieflow-release`. The publisher verifies the existing tag SHA, creates or
+resumes a matching draft and checks all five uploaded sizes and API digests
+before publishing. An incomplete or conflicting draft needs review. Do not delete
+assets or replace a public version. A failed post-publication check may mean that
+the release is already live. Inspect the release and latest API before any retry.
 
-## Repository opening checklist
+Verify anonymous downloads, source archives and hashes independently. Only then
+request a separate reviewed PR setting `release.txt` to the bare numeric version
+with a trailing newline. Require normal protected-main checks and approval.
+Recheck the raw hint after cache expiry. Never push directly to main.
+For any failure stop, preserve evidence and plan a reviewed forward fix.
+
+## Pre-publication checklist
 
 - the default branch contains the reviewed commit and no experimental/private-only
   branch was merged accidentally;

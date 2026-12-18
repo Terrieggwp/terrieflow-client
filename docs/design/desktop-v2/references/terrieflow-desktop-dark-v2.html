@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TerrieFlow для Windows и macOS v2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: что изменилось в v2 → экраны в окне 1000×620 (Windows и macOS) → окно 850×560 → трей → таблицы. Все цвета — токены, тема задаётся блоком :root. */
+:root{
+  --pagebg:#070d17; --stagebg:radial-gradient(ellipse at 30% 0%,#12233b 0%,transparent 60%),#050a12;
+  --panel:#0c1624; --line:#1b2b42; --line2:#24395a; --hair:#ffffff0f;
+  --fg:#e6eef8; --text2:#c4d1e2; --mute:#8fa1b8; --dim:#66788f;
+  --accent:#2fa8ff; --acbg:#0f2238; --onacc:#04121f; --markbg:#2fa8ff40;
+  --ok:#2ed69a; --okbg:#0f3a2d; --okline:#2ed69a33; --okring:#2ed69a12; --okhalo:#2ed69a33;
+  --warn:#f0b54a; --warnbg:#3a2c10; --warnline:#f0b54a44;
+  --bad:#ff6b6b; --badbg:#3a1717; --badline:#ff6b6b4d; --banbad:#170c10;
+  --dev:#b79cff; --devbg:#241b3a;
+  --win:#060b14; --chrome:#0a121e; --winborder:#22324a; --rail:#070e19; --railon:#2fa8ff14;
+  --surf:#12223a; --sel:#16304f; --rowon:#2fa8ff12; --hover:#ffffff0f; --input:#060c16; --conn:#0a1420; --connon:#0b1a1f; --segbg:#08111d;
+  --track:#1b2b42; --bar:#24344b; --knob:#8a9ab0; --pop:#0d1828;
+  --heroon:#0e2628; --herowait:#262110;
+  --pon-a:#173f33; --pon-b:#0d2620; --poff-a:#152238; --poff-b:#0c1626; --pw-a:#2e2512; --pw-b:#1a160c;
+  --glowok:#0f3a2d4d; --glowwait:#3a2c1040; --shadow:rgba(0,0,0,.6); --scrim:rgba(0,0,0,.6); --flagedge:#ffffff22;
+  color-scheme:dark;
+  --f-ui:"Onest",system-ui,"Segoe UI",sans-serif; --f-mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+  --r-card:14px; --r-ctl:10px; --gap:12px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--pagebg);color:var(--fg);font-family:var(--f-ui);font-size:15px;line-height:1.55}
+.wrap{max-width:1180px;margin:0 auto;padding-block:40px 80px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:56px}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.15;margin:0;font-weight:700;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:24px;margin:0;font-weight:700;text-wrap:balance}
+p{margin:0;max-width:72ch;color:var(--text2)}
+.lede{color:var(--mute);font-size:16px}
+.tag{font-family:var(--f-mono);font-size:12px;color:var(--accent);letter-spacing:.04em}
+.sec{display:flex;flex-direction:column;gap:16px;min-width:0}
+.notes{margin:0;padding-left:18px;color:var(--text2);font-size:14px;display:grid;grid-template-columns:1fr 1fr;gap:6px 28px}
+@media(max-width:760px){.notes{grid-template-columns:1fr}}
+.notes b{color:var(--fg);font-weight:600}
+.stage{overflow-x:auto;padding:28px 24px;border-radius:16px;background:var(--stagebg);border:1px solid var(--line)}
+.principles{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+.pr{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.pr b{font-size:15px} .pr span{color:var(--mute);font-size:14px}
+.os{display:inline-flex;align-items:center;font-family:var(--f-mono);font-size:11px;padding:2px 8px;border-radius:6px;background:var(--surf);color:var(--mute);margin-left:8px;vertical-align:middle}
+.changes{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.changes div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:14px;color:var(--text2)}
+.changes b{display:block;color:var(--fg);font-size:15px;margin-bottom:4px}
+.changes s{color:var(--dim)}
+
+/* ===== общие элементы ===== */
+.mono{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+.ico{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.ico.s{width:15px;height:15px}
+.flag{width:22px;height:15px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1px var(--flagedge);display:inline-block}
+.f-fi{background:linear-gradient(to right,transparent 28%,#1d4ea3 28% 46%,transparent 46%),linear-gradient(to bottom,transparent 38%,#1d4ea3 38% 62%,transparent 62%),#f4f6fa}
+.f-se{background:linear-gradient(to right,transparent 28%,#f5c400 28% 46%,transparent 46%),linear-gradient(to bottom,transparent 38%,#f5c400 38% 62%,transparent 62%),#1660b0}
+.f-nl{background:linear-gradient(#ae1c28 0 33%,#fff 33% 66%,#21468b 66%)}
+.f-de{background:linear-gradient(#111 0 33%,#dd0000 33% 66%,#ffce00 66%)}
+.f-al{background:radial-gradient(circle at 50% 50%,#111 0 22%,transparent 23%),#e41e20}
+.f-ro{background:linear-gradient(to right,#002b7f 0 33%,#fcd116 33% 66%,#ce1126 66%)}
+.f-us{background:linear-gradient(#3c3b6e,#3c3b6e) 0 0/45% 54% no-repeat,repeating-linear-gradient(#b22234 0 2px,#fff 2px 4px)}
+.f-pl{background:linear-gradient(#fff 0 50%,#dc143c 50%)}
+.ms{font-family:var(--f-mono);font-size:13px;font-variant-numeric:tabular-nums}
+.ms.g{color:var(--ok)} .ms.y{color:var(--warn)} .ms.r{color:var(--bad)} .ms.n{color:var(--dim)}
+.bars{display:inline-flex;gap:2px;align-items:flex-end;height:12px}
+.bars i{width:3px;background:var(--bar);border-radius:1px}
+.bars i:nth-child(1){height:4px}.bars i:nth-child(2){height:7px}.bars i:nth-child(3){height:10px}.bars i:nth-child(4){height:12px}
+.bars.b4 i{background:var(--ok)} .bars.b3 i:nth-child(-n+3){background:var(--ok)} .bars.b2 i:nth-child(-n+2){background:var(--warn)} .bars.b1 i:nth-child(1){background:var(--bad)}
+.pill{font-size:11px;font-weight:600;padding:1px 7px;border-radius:5px;letter-spacing:.03em;white-space:nowrap;line-height:18px}
+.pill.ok{background:var(--okbg);color:var(--ok)} .pill.warn{background:var(--warnbg);color:var(--warn)} .pill.bad{background:var(--badbg);color:var(--bad)} .pill.pro{background:var(--devbg);color:var(--dev)} .pill.mute{background:var(--track);color:var(--mute)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:13px;padding:7px 13px;border-radius:var(--r-ctl);background:var(--surf);color:var(--fg);border:1px solid var(--line2);font-weight:500;white-space:nowrap}
+.btn.pri{background:var(--accent);color:var(--onacc);border-color:var(--accent);font-weight:600}
+.btn.ghost{background:transparent}
+.btn.sm{padding:5px 11px;font-size:12.5px;border-radius:8px}
+.btn.danger{background:transparent;color:var(--bad);border-color:var(--badline)}
+.btn.lock{opacity:.5}
+.link{color:var(--accent);font-size:13px;white-space:nowrap;font-weight:500}
+.link.mute{color:var(--mute);font-weight:400}
+.sw{width:34px;height:20px;border-radius:10px;background:var(--line2);position:relative;flex:none}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--knob)}
+.sw.on{background:var(--ok)} .sw.on::after{left:16px;background:#fff}
+.sw.dis{opacity:.45}
+.av{width:28px;height:28px;border-radius:50%;background:var(--sel);color:var(--accent);display:grid;place-items:center;font-weight:700;font-size:12px;flex:none}
+.lg{width:24px;height:24px;border-radius:7px;display:grid;place-items:center;font-weight:700;font-size:11px;flex:none;background:var(--sel);color:var(--accent)}
+.lg.grey{background:var(--track);color:var(--mute)}
+.lg.brand{background:linear-gradient(135deg,#2f8cff,#22c3f5);color:#fff}
+.focus{outline:2px solid var(--accent);outline-offset:-2px}
+
+/* ===== окно ===== */
+.winbox{width:max-content;margin:0 auto;display:flex;gap:24px;align-items:flex-start}
+.win{width:1000px;height:620px;background:var(--win);border:1px solid var(--winborder);position:relative;overflow:hidden;display:grid;grid-template-rows:40px minmax(0,1fr);font-size:13.5px;line-height:1.45;box-shadow:0 30px 70px -24px var(--shadow)}
+.win.w{border-radius:8px}
+.win.m{border-radius:12px;grid-template-rows:42px minmax(0,1fr)}
+.win.sm{width:850px;height:560px}
+.tb{display:flex;align-items:center;gap:8px;padding-left:12px;background:var(--chrome);border-bottom:1px solid var(--line);min-width:0}
+.m .tb{padding-left:14px;padding-right:8px}
+.tb .sp{flex:1;min-width:8px}
+.brand{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px;white-space:nowrap}
+.mark{width:20px;height:20px;border-radius:6px;background:linear-gradient(135deg,#2f8cff,#22c3f5);color:#fff;font-size:10px;font-weight:700;display:grid;place-items:center}
+.lights{display:flex;gap:8px;margin-right:6px}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.wbtn{width:44px;height:40px;display:grid;place-items:center;color:var(--mute)}
+.subcard{display:flex;align-items:center;gap:7px;padding:3px 8px 3px 4px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-size:12.5px;min-width:0;max-width:260px}
+.subcard.open{border-color:var(--accent)}
+.subcard b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.subcard .d{font-family:var(--f-mono);font-size:12px;color:var(--mute);white-space:nowrap}
+.subcard .d.w{color:var(--warn)} .subcard .d.b{color:var(--bad)}
+.subcard .lg{width:18px;height:18px;font-size:9px;border-radius:5px}
+.tbi{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--mute);position:relative;flex:none}
+.tbi .dot{position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--chrome)}
+.body{display:grid;grid-template-columns:176px minmax(0,1fr);min-height:0}
+.rail{border-right:1px solid var(--line);padding:12px 8px;display:flex;flex-direction:column;gap:2px;background:var(--rail);min-width:0}
+.ri{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:9px;color:var(--mute);font-size:13.5px;position:relative;white-space:nowrap}
+.ri.on{background:var(--railon);color:var(--fg);font-weight:500}
+.ri.on::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
+.ri.on .ico{color:var(--accent)}
+.ri .cnt{margin-left:auto;font-family:var(--f-mono);font-size:11px;color:var(--dim)}
+.rail .grow{flex:1}
+.acc{border:1px solid var(--line);border-radius:12px;padding:9px;display:flex;flex-direction:column;gap:7px;background:var(--panel)}
+.acc .top{display:flex;gap:8px;align-items:center;min-width:0}
+.acc .top > div{min-width:0}
+.acc b{font-size:13px;display:block;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.acc small{color:var(--mute);font-size:12px;display:block;line-height:1.3}
+.acc small.w{color:var(--warn)} .acc small.b{color:var(--bad)}
+.meter{height:4px;background:var(--track);border-radius:2px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--accent)}
+.meter.w i{background:var(--warn)} .meter.b i{background:var(--bad)}
+.ct{padding:16px 18px;display:flex;flex-direction:column;gap:var(--gap);min-height:0;overflow:auto;position:relative}
+.ct.home-ct{overflow:hidden}
+.ct.glow{background:radial-gradient(ellipse at 18% 40%,var(--glowok) 0%,transparent 42%)}
+.ct.glowwait{background:radial-gradient(ellipse at 18% 40%,var(--glowwait) 0%,transparent 42%)}
+.ph{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.ph b{font-size:20px;font-weight:700;display:block;line-height:1.25} .ph small{color:var(--mute);font-size:12.5px}
+.cap{font-size:12px;color:var(--mute);font-weight:600}
+
+/* главная */
+.home{display:grid;grid-template-columns:304px minmax(0,1fr);gap:16px;min-height:0;flex:1}
+.hero{display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px;border-radius:16px;border:1px solid var(--line);background:var(--panel);min-height:0}
+.hero.on{background:linear-gradient(170deg,var(--heroon),var(--panel) 58%);border-color:var(--okline)}
+.hero.wait{background:linear-gradient(170deg,var(--herowait),var(--panel) 58%);border-color:var(--warnline)}
+.hero.err{border-color:var(--badline)}
+.hero .spc{flex:1}
+.power{width:112px;height:112px;border-radius:50%;display:grid;place-items:center;border:2px solid;flex:none}
+.power .ico{width:38px;height:38px;stroke-width:2}
+.power.on{background:radial-gradient(circle,var(--pon-a) 0%,var(--pon-b) 70%);box-shadow:0 0 0 6px var(--okring),0 0 30px var(--okhalo);border-color:var(--ok);color:var(--ok)}
+.power.off{background:radial-gradient(circle,var(--poff-a) 0%,var(--poff-b) 70%);border-color:var(--line2);color:var(--mute)}
+.power.err{background:radial-gradient(circle,var(--poff-a) 0%,var(--poff-b) 70%);border-color:var(--bad);color:var(--bad)}
+.power.wait{background:radial-gradient(circle,var(--pw-a) 0%,var(--pw-b) 70%);border-color:var(--warnline);color:var(--warn);position:relative}
+.power.wait::after{content:"";position:absolute;inset:-7px;border-radius:50%;border:2px solid transparent;border-top-color:var(--warn);border-right-color:var(--warn)}
+.power.lock{background:var(--surf);border-color:var(--line);color:var(--dim);opacity:.7}
+@media (prefers-reduced-motion:no-preference){.power.on{animation:pulse 3.6s ease-in-out infinite}.power.wait::after,.spin{animation:spin 1.2s linear infinite}}
+@keyframes pulse{50%{filter:brightness(1.08)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+.st{text-align:center;display:flex;flex-direction:column;gap:2px;align-items:center}
+.st b{font-size:17px;font-weight:600} .st span{color:var(--mute);font-size:12.5px;max-width:260px}
+.st .time{font-family:var(--f-mono);font-size:13.5px;color:var(--text2)}
+.conn{width:100%;border-radius:12px;background:var(--conn);border:1px solid var(--line);overflow:hidden}
+.hero.on .conn{background:var(--connon);border-color:var(--okline)}
+.conn .head{display:flex;align-items:center;gap:10px;padding:9px 12px}
+.conn .head .z{flex:1;min-width:0} .conn .head b{font-size:14px;display:block;line-height:1.3} .conn .head small{display:block;color:var(--mute);font-size:12px}
+.conn .met{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid var(--hair)}
+.conn .met.two{grid-template-columns:1fr auto}
+.conn .met div{padding:7px 10px;text-align:center;min-width:0}
+.conn .met.two div{text-align:left} .conn .met.two div:last-child{text-align:right}
+.conn .met div + div{border-left:1px solid var(--hair)}
+.conn .met small{display:block;color:var(--mute);font-size:12px}
+.conn .met span{font-size:14px}
+.ready{display:inline-flex;align-items:center;gap:6px;font-size:13px}
+.ready::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.routes{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
+.rh{display:flex;align-items:center;gap:6px}
+.search{display:flex;align-items:center;gap:8px;background:var(--input);border:1px solid var(--line);border-radius:var(--r-ctl);padding:0 10px;color:var(--dim);font-size:13px;height:34px;flex:1;min-width:0}
+.search.act{border-color:var(--accent);color:var(--fg)}
+.kbd{margin-left:auto;font-family:var(--f-mono);font-size:11px;color:var(--dim);border:1px solid var(--line2);border-radius:5px;padding:0 5px;white-space:nowrap}
+.lbl{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.lbl .cap + span{font-size:12px;color:var(--dim)}
+.smart{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;align-items:stretch}
+.smart > div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px;display:flex;flex-direction:column;gap:2px;min-width:0;min-height:78px}
+.smart > div.on{border-color:var(--accent);background:var(--acbg)}
+.smart > div.dis{opacity:.55}
+.smart .l1{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:2px}
+.smart b{font-size:13px;line-height:1.25;font-weight:600}
+.smart small{color:var(--mute);font-size:12px;line-height:1.3}
+.list{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:auto;min-height:0}
+.r{display:flex;align-items:center;gap:10px;padding:0 12px;height:36px;font-size:13.5px;border-top:1px solid var(--hair);position:relative}
+.r:first-child{border-top:0}
+.r.hov{background:var(--hover)}
+.r.on{background:var(--rowon)}
+.r.on::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:3px;border-radius:2px;background:var(--accent)}
+.r.on .n{font-weight:600}
+.r .n{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r .n small{color:var(--mute);margin-left:6px;font-size:12px;font-weight:400}
+.r .lat{display:flex;align-items:center;gap:8px;justify-content:flex-end;width:78px;flex:none}
+.r .lat .ms{min-width:30px;text-align:right}
+.r.na .n{color:var(--mute)}
+.r.na .flag{opacity:.6}
+.r.dimall{opacity:.55}
+.r .chk{color:var(--accent)}
+.r .tagna{font-size:11px;color:var(--mute);border:1px dashed var(--line2);border-radius:5px;padding:0 6px;line-height:17px}
+.r .busy{font-size:12px;color:var(--warn);display:flex;align-items:center;gap:5px;white-space:nowrap}
+mark{background:var(--markbg);color:var(--fg);border-radius:3px;padding:0 1px}
+.lockline{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;background:var(--surf);color:var(--text2);font-size:12.5px}
+.lockline .ico{color:var(--warn)}
+
+/* баннеры */
+.ban{display:flex;align-items:center;gap:10px;padding:7px 10px 7px 10px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font-size:13px;min-width:0}
+.ban .ib{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;flex:none}
+.ban .z{flex:1;min-width:0} .ban b{font-size:13px;font-weight:600} .ban small{color:var(--text2);font-size:12.5px}
+.ban.warn{border-color:var(--warnline)} .ban.warn .ib{background:var(--warnbg);color:var(--warn)}
+.ban.bad{border-color:var(--badline);background:var(--banbad)} .ban.bad .ib{background:var(--badbg);color:var(--bad)}
+.ban.info .ib{background:var(--acbg);color:var(--accent)}
+.ban.slim{padding:5px 10px;border-style:dashed}
+.ban.slim .ib{width:22px;height:22px}
+.prog{height:4px;border-radius:2px;background:var(--track);overflow:hidden;margin-top:5px;width:200px}
+.prog i{display:block;height:100%;width:62%;background:var(--accent)}
+
+/* всплывающее */
+.scrim{position:absolute;inset:0;background:var(--scrim);z-index:5}
+.modal{position:absolute;z-index:6;left:50%;top:50%;transform:translate(-50%,-50%);width:380px;background:var(--pop);border:1px solid var(--line2);border-radius:16px;padding:18px;display:flex;flex-direction:column;gap:11px;box-shadow:0 30px 70px var(--shadow)}
+.modal h4{margin:0;font-size:17px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-size:12px;color:var(--mute);font-weight:600}
+.inp{background:var(--input);border:1px solid var(--line2);border-radius:var(--r-ctl);padding:0 11px;height:36px;color:var(--dim);font-size:13.5px;display:flex;align-items:center;gap:8px;min-width:0}
+.inp.f{border-color:var(--accent);color:var(--fg)}
+.or{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:12px}
+.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+.pop{position:absolute;z-index:6;background:var(--pop);border:1px solid var(--line2);border-radius:14px;box-shadow:0 24px 60px var(--shadow);padding:6px;font-size:13px}
+.pop .ph2{display:flex;justify-content:space-between;padding:7px 10px 5px;font-size:12px;color:var(--mute);font-weight:600}
+.prow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px}
+.prow.on{background:var(--rowon)}
+.prow.dis{opacity:.5}
+.prow .z{flex:1;min-width:0} .prow b{font-weight:500;display:block;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .prow small{color:var(--mute);font-size:12px;display:block}
+.ring{width:15px;height:15px;border-radius:50%;background:conic-gradient(var(--rc,var(--accent)) 0 var(--p,30%),var(--track) 0);display:grid;place-items:center;flex:none}
+.ring::after{content:"";width:9px;height:9px;border-radius:50%;background:var(--pop)}
+.pop .acts{display:flex;gap:6px;border-top:1px solid var(--line);margin-top:4px;padding:8px 6px 4px}
+.pop .note{padding:6px 10px;color:var(--warn);font-size:12px}
+.ctx{position:absolute;z-index:6;background:var(--pop);border:1px solid var(--line2);border-radius:10px;padding:4px;box-shadow:0 14px 34px var(--shadow);font-size:13px;min-width:210px}
+.ctx div{padding:7px 10px;border-radius:7px;display:flex;align-items:center;gap:8px}
+.ctx div.f{background:var(--hover)}
+.toast{position:absolute;right:16px;bottom:14px;display:flex;align-items:center;gap:10px;background:var(--pop);border:1px solid var(--line2);border-radius:12px;padding:9px 12px;font-size:13px;box-shadow:0 14px 34px var(--shadow);z-index:3}
+
+/* страницы */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card)}
+.set{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-card)}
+.set > div{display:flex;align-items:center;gap:10px;padding:9px 12px;border-top:1px solid var(--hair);min-width:0}
+.set > div:first-child{border-top:0}
+.set .t{flex:1;min-width:0} .set .t b{font-weight:500;font-size:13.5px;display:block} .set .t small{color:var(--mute);font-size:12px;display:block;line-height:1.4}
+.set .ic{width:28px;height:28px;border-radius:8px;background:var(--surf);display:grid;place-items:center;color:var(--accent);flex:none}
+.seg{display:inline-flex;background:var(--segbg);border:1px solid var(--line);border-radius:9px;padding:2px;flex:none}
+.seg span{padding:3px 9px;border-radius:7px;color:var(--mute);font-size:12.5px;white-space:nowrap}
+.seg span.on{background:var(--sel);color:var(--fg)}
+.choice{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+.choice div{border:1px solid var(--line);border-radius:11px;padding:8px 10px;display:flex;flex-direction:column;gap:1px;background:var(--conn)}
+.choice div.on{border-color:var(--accent);background:var(--acbg)}
+.choice b{font-size:13px} .choice small{color:var(--mute);font-size:12px;line-height:1.35}
+.cols2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.col{display:flex;flex-direction:column;gap:8px;min-width:0}
+.log{background:var(--input);border:1px solid var(--line);border-radius:12px;font-family:var(--f-mono);font-size:12px;overflow:auto}
+.log div{display:flex;gap:10px;align-items:center;padding:6px 10px;border-top:1px solid var(--hair);color:var(--text2)}
+.log div:first-child{border-top:0}
+.log time{color:var(--mute)}
+.lv{font-size:10.5px;font-weight:700;padding:0 5px;border-radius:4px;min-width:42px;text-align:center;line-height:17px}
+.lv.w{background:var(--warnbg);color:var(--warn)} .lv.i{background:var(--acbg);color:var(--accent)} .lv.e{background:var(--badbg);color:var(--bad)}
+.log .msg{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.log .x{color:var(--warn)}
+.health{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.health div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 12px;display:flex;flex-direction:column;gap:2px}
+.health b{font-size:13.5px;font-weight:500} .health small{color:var(--mute);font-size:12px;font-family:var(--f-mono)}
+.okdot{display:inline-flex;align-items:center;gap:6px;color:var(--ok);font-size:12.5px;white-space:nowrap}
+.okdot::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.steps{display:flex;gap:8px}
+.steps span{flex:1;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:10px;background:var(--panel);border:1px solid var(--line);font-size:12.5px;color:var(--mute)}
+.steps span.done{color:var(--ok)} .steps span.cur{border-color:var(--accent);color:var(--fg);background:var(--acbg)}
+.find{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-top:1px solid var(--hair)}
+.find:first-child{border-top:0}
+.cb{width:18px;height:18px;border-radius:5px;border:1.5px solid var(--line2);flex:none;margin-top:1px;display:grid;place-items:center}
+.cb.on{background:var(--accent);border-color:var(--accent);color:var(--onacc)}
+.find .z{flex:1;min-width:0} .find b{font-size:13.5px;font-weight:500;display:block} .find small{color:var(--mute);font-size:12.5px}
+.scrollhint{position:absolute;right:4px;top:60px;bottom:20px;width:5px;border-radius:3px;background:var(--track)}
+.scrollhint i{display:block;height:45%;border-radius:3px;background:var(--line2)}
+
+/* трей */
+.trays{display:flex;gap:40px;flex-wrap:wrap;justify-content:center;align-items:flex-start}
+.traycap{display:flex;flex-direction:column;gap:10px;width:288px}
+.traycap > b{font-size:14px} .traycap > span{color:var(--mute);font-size:13px;line-height:1.45}
+.tray{width:288px;background:var(--pop);border:1px solid var(--line2);border-radius:14px;overflow:hidden;box-shadow:0 24px 60px var(--shadow);font-size:13px}
+.tray .th{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line)}
+.tray .th .d{margin-left:auto;font-family:var(--f-mono);font-size:12px;color:var(--mute)}
+.tray .mini{display:flex;align-items:center;gap:12px;padding:12px;border-bottom:1px solid var(--line)}
+.minipw{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--ok);color:var(--ok);background:radial-gradient(circle,var(--pon-a),var(--pon-b));box-shadow:0 0 14px var(--okhalo);flex:none}
+.minipw .ico{width:18px;height:18px}
+.tray .mini .z{flex:1;min-width:0} .tray .mini b{display:block;font-size:14px;font-weight:600} .tray .mini small{color:var(--mute);font-size:12px}
+.tray .lbl2{padding:8px 12px 2px;font-size:12px;color:var(--mute);font-weight:600}
+.tray .r{height:34px;border-top:0}
+.tray .tf{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--line)}
+.tray .tf .btn{flex:1}
+.bar{width:288px;border-radius:6px;background:var(--surf);display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:0 10px;color:var(--text2);font-size:11.5px}
+.menubar{height:26px;margin-bottom:6px}
+.taskbar{height:30px;margin-top:6px}
+.trayicon{color:var(--ok);font-weight:700}
+
+/* таблицы */
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{border-collapse:collapse;width:100%;min-width:760px;font-size:14px}
+th,td{padding:10px 14px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.06em;background:var(--panel)}
+tr:last-child td{border-bottom:0}
+td{color:var(--text2)}
+td:first-child{color:var(--fg);font-weight:500}
+.k{display:inline-block;font-family:var(--f-mono);font-size:12px;background:var(--surf);border:1px solid var(--line2);border-radius:6px;padding:1px 8px;color:var(--fg);white-space:nowrap}
+.new{color:var(--dev);font-size:13px}
+
+/* компактное окно 850×560 */
+.sm .body{grid-template-columns:168px minmax(0,1fr)}
+.sm .home{grid-template-columns:268px minmax(0,1fr);gap:12px}
+.sm .ct{padding:12px 14px;gap:10px}
+.sm .smart{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sm .smart > div{min-height:58px}
+.sm .power{width:100px;height:100px}
+.sm .power .ico{width:34px;height:34px}
+.sm .cols2{grid-template-columns:minmax(0,1fr)}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 7.3a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-cards" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M7 3h10"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
+  <symbol id="i-rocket" viewBox="0 0 24 24"><path d="M5 15c-1.5 1.5-2 5-2 5s3.5-.5 5-2M14 4c3-1 6-1 6-1s0 3-1 6l-7 7-5-5z"/><circle cx="15" cy="9" r="1.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></symbol>
+  <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16v.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3l7.7-7.7z"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L3 11l7 3 3 7z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+  <symbol id="i-lang" viewBox="0 0 24 24"><path d="M4 5h9M8 3v2M6 9c1 3 3 5 6 6M11 5c-1 4-3 7-7 9M13 21l4-10 4 10M14.5 17.5h5"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M3.5 17a9 9 0 1 1 17 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.3"/></symbol>
+  <symbol id="i-app" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+  <symbol id="i-dash" viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 4v5"/></symbol>
+  <symbol id="i-exit" viewBox="0 0 24 24"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 8l-4 4 4 4M6 12h10"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+</svg>
+
+<div class="wrap">
+
+<header style="display:flex;flex-direction:column;gap:14px">
+  <span class="tag">TerrieFlow · Windows и macOS · v2 · тёмная тема · окно 1000 × 620</span>
+  <h1>TerrieFlow для Windows и macOS, v2</h1>
+  <p class="lede">Доработанная версия утверждённого макета: то же направление, те же экраны и сценарии, но спокойнее, компактнее и читабельнее. Ниже сначала сводка изменений относительно v1, затем все экраны, окно 850 × 560, трей и строка меню.</p>
+</header>
+
+<section class="sec">
+  <h2>Что изменилось относительно v1</h2>
+  <div class="changes">
+    <div><b>Боковое меню</b><s>200–210 px</s> → 176 px. Подписи сохранены, отступы меньше, активный пункт — тонкая синяя полоса и мягкая подсветка. Карточка аккаунта в две строки, без обрезанного текста.</div>
+    <div><b>Карточка подключения</b>Колонка <s>330</s> → 304 px, кнопка <s>132</s> → 112 px, свечение мягче. Пустоты сверху и снизу выровнены, карточка маршрута плотнее. Добавлено приглушённое состояние «недоступно из-за подписки».</div>
+    <div><b>Верхняя панель</b>Слева знак и «TerrieFlow», рядом компактная карточка подписки: тариф, остаток дней, стрелка. Кольцо трафика и квота переехали в раскрывающееся меню. Справа обновление, уведомления, кнопки окна.</div>
+    <div><b>Режимы</b>Единые названия: Автовыбор, Макс. скорость, YouTube без рекламы, Макс. доступность (Pro). <s>«Обход»</s> убран. Плитки одной высоты, длинные названия в две строки.</div>
+    <div><b>Типографика</b>Основной текст 13–14 px, подписи 12 px, показатели 13–15 px. Подписи «Загрузка / Отдача / Задержка» <s>9,5 px капсом</s> → 12 px обычным регистром. Цифры, пинг и время — JetBrains Mono.</div>
+    <div><b>Список стран</b>Строки 36 px, задержка в общей колонке справа. Выбранная страна — полоса, жирное название, мягкий фон. Недоступные — метка «не отвечает», а не только цвет. Есть наведение и фокус клавиатуры.</div>
+    <div><b>Иерархия и цвет</b>Меньше акцентных рамок: синий — выбор и главные действия, зелёный — подключено, жёлтый — ожидание, красный — ошибки. Неактивные элементы без свечения.</div>
+    <div><b>Смена маршрута</b>Во время подключения выбор заблокирован с пояснением «Дождитесь завершения подключения». При смене во время работы новая строка показывает «переключаем…», а карточка остаётся на старом маршруте до конца смены.</div>
+    <div><b>Уведомления</b>Один цветной баннер за раз, остальные — тонкой нейтральной строкой. Баннеры ниже и без сплошных заливок, критичные ошибки по-прежнему заметны.</div>
+    <div><b>Окно 850 × 560</b>Колонки и отступы перестраиваются, режимы встают сеткой 2 × 2, списки и настройки прокручиваются, ничего не обрезано.</div>
+    <div><b>Трей</b>Компактнее, та же типографика и строки маршрутов. «Открыть» и «Выйти» — две отдельные кнопки.</div>
+    <div><b>Темы</b>Обе темы собраны из одного набора токенов: геометрия одинаковая, отличаются только цвета. В настройках — «Как в системе / Тёмная / Светлая».</div>
+  </div>
+</section>
+
+<!-- ============ 1 ============ -->
+<section class="sec">
+  <span class="tag">Экран 1 · Главная <span class="os">Windows</span></span>
+  <h2>Подключено</h2>
+  <ul class="notes">
+    <li><b>Заголовок</b>: знак и «TerrieFlow», карточка подписки «Premium Pro · 12 дн.» со стрелкой. Справа обновление подписки, колокольчик, кнопки окна.</li>
+    <li><b>Левая колонка</b>: кнопка 112 px со статусом и таймером по центру, ниже карточка маршрута с тремя показателями. Это самый заметный блок экрана.</li>
+    <li><b>Режимы</b>: четыре плитки одной высоты. «Макс. доступность» помечена Pro.</li>
+    <li><b>Страны</b>: выбранная Финляндия отмечена полосой и жирным шрифтом; Германия показана в состоянии наведения. Правый клик открывает меню действий.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win w">
+    <header data-tb="win" data-sub="ok"></header>
+    <div class="body">
+      <nav data-rail="home" data-acc="ok"></nav>
+      <div class="ct home-ct glow">
+        <div class="home">
+          <div class="hero on">
+            <div class="spc"></div>
+            <div class="power on"><svg class="ico"><use href="#i-power"/></svg></div>
+            <div class="st"><b>Защищено</b><span class="time">01:42:53</span></div>
+            <div class="spc"></div>
+            <div class="conn">
+              <div class="head"><span class="flag f-fi"></span><div class="z"><b>Финляндия</b><small>через Автовыбор · Хельсинки</small></div></div>
+              <div class="met"><div><small>↓ Загрузка</small><span class="mono">8.4 МБ/с</span></div><div><small>↑ Отдача</small><span class="mono">210 КБ/с</span></div><div><small>Задержка</small><span class="mono" style="color:var(--ok)">46 мс</span></div></div>
+            </div>
+          </div>
+          <div class="routes">
+            <div data-search="win"></div>
+            <div class="lbl"><span class="cap">Режим</span></div>
+            <div data-modes="auto"></div>
+            <div class="lbl"><span class="cap">Страны</span><span>правый клик — действия</span></div>
+            <div class="list">
+              <div class="r"><span class="flag f-ro"></span><span class="n">Румыния <small>Бухарест</small></span><span class="lat"><span class="bars b2"><i></i><i></i><i></i><i></i></span><span class="ms y">121</span></span></div>
+              <div class="r hov"><span class="flag f-de"></span><span class="n">Германия <small>Франкфурт</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">48</span></span></div>
+              <div class="r on"><span class="flag f-fi"></span><span class="n">Финляндия <small>Хельсинки</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">41</span></span></div>
+              <div class="r"><span class="flag f-nl"></span><span class="n">Нидерланды <small>Амстердам</small></span><span class="lat"><span class="bars b3"><i></i><i></i><i></i><i></i></span><span class="ms g">62</span></span></div>
+              <div class="r na"><span class="flag f-se"></span><span class="n">Швеция <small>Стокгольм</small></span><span class="tagna">не отвечает</span><span class="lat"><span class="bars b1"><i></i><i></i><i></i><i></i></span><span class="ms r">—</span></span></div>
+              <div class="r"><span class="flag f-pl"></span><span class="n">Польша <small>Варшава</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">57</span></span></div>
+              <div class="r"><span class="flag f-us"></span><span class="n">США <small>Нью-Йорк</small></span><span class="lat"><span class="bars b2"><i></i><i></i><i></i><i></i></span><span class="ms y">132</span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 2 ============ -->
+<section class="sec">
+  <span class="tag">Экран 2 · Главная <span class="os">macOS</span></span>
+  <h2>Отключено, подписка заканчивается, вышло обновление</h2>
+  <ul class="notes">
+    <li><b>Рамка macOS</b>: светофор слева, карточка подписки по центру, справа обновление и уведомления. Остаток «1 дн.» жёлтый.</li>
+    <li><b>Один цветной баннер</b>: срок подписки важнее обновления, поэтому обновление показано тонкой нейтральной строкой под ним.</li>
+    <li><b>Отключено</b>: серо-синяя кнопка без свечения, карточка «Готово к подключению» с последним пингом.</li>
+    <li><b>Маршрут выбран заранее</b>: Нидерланды. Подключение возьмёт их.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win m">
+    <header data-tb="mac" data-sub="soon"></header>
+    <div class="body">
+      <nav data-rail="home" data-acc="soon"></nav>
+      <div class="ct home-ct">
+        <div class="ban warn"><span class="ib"><svg class="ico s"><use href="#i-alert"/></svg></span><div class="z"><b>Подписка заканчивается завтра.</b> <small>Потом 72 часа резервного доступа и 1 ГБ, чтобы спокойно продлить</small></div><span class="link">Продлить</span><span class="link mute">Скрыть</span></div>
+        <div class="ban slim info"><span class="ib"><svg class="ico s"><use href="#i-download"/></svg></span><div class="z"><small>Готово обновление 1.1.18 · установится при перезапуске</small></div><span class="link">Перезапустить</span><span class="link mute">Позже</span></div>
+        <div class="home">
+          <div class="hero">
+            <div class="spc"></div>
+            <div class="power off"><svg class="ico"><use href="#i-power"/></svg></div>
+            <div class="st"><b>Не защищено</b><span>Нажмите, чтобы подключиться</span></div>
+            <div class="spc"></div>
+            <div class="conn">
+              <div class="head"><span class="flag f-nl"></span><div class="z"><b>Нидерланды</b><small>выбрано вручную · Амстердам</small></div></div>
+              <div class="met two"><div><small>Статус</small><span class="ready">Готово к подключению</span></div><div><small>Пинг</small><span class="mono" style="color:var(--ok)">62 мс</span></div></div>
+            </div>
+          </div>
+          <div class="routes">
+            <div data-search="mac"></div>
+            <div class="lbl"><span class="cap">Режим</span></div>
+            <div data-modes=""></div>
+            <div class="lbl"><span class="cap">Страны</span><span>правый клик — действия</span></div>
+            <div class="list">
+              <div class="r"><span class="flag f-de"></span><span class="n">Германия <small>Франкфурт</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">48</span></span></div>
+              <div class="r"><span class="flag f-fi"></span><span class="n">Финляндия <small>Хельсинки</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">41</span></span></div>
+              <div class="r on"><span class="flag f-nl"></span><span class="n">Нидерланды <small>Амстердам</small></span><span class="lat"><span class="bars b3"><i></i><i></i><i></i><i></i></span><span class="ms g">62</span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div></div>
+  <div class="principles">
+    <div class="pr"><b>Порядок уведомлений</b><span>Критичная ошибка → предупреждение → информация. Цветным показывается только самое важное, остальные — тонкими строками. Если их больше двух, лишние уходят в колокольчик.</span></div>
+    <div class="pr"><b>Другой VPN мешает</b><span>Красный баннер «Запущен Happ» с действиями «Закрыть его» и «Понятно» — он важнее срока подписки и встаёт первым.</span></div>
+    <div class="pr"><b>Сбой без понятной причины</b><span>Синий баннер «Не удалось подключиться» с кнопкой «Найти неполадки».</span></div>
+    <div class="pr"><b>Короткие сообщения</b><span>«Служба установлена», «Ссылка открыта в браузере», «Скачиваем обновление · 62%» — в правом нижнем углу, исчезают сами.</span></div>
+  </div>
+</section>
+
+<!-- ============ 3 ============ -->
+<section class="sec">
+  <span class="tag">Экран 3 · Главная <span class="os">Windows</span></span>
+  <h2>Подключение, ошибка и смена маршрута</h2>
+  <ul class="notes">
+    <li><b>Подключаемся</b>: жёлтая кнопка с бегущей дугой, этап и номер шага. Выбор маршрута временно закрыт: строки приглушены, сверху пояснение «Дождитесь завершения подключения».</li>
+    <li><b>Ошибка</b>: красная обводка кнопки, причина под ней и три действия. Красный только на кнопке, заголовке и статусе — остальное спокойное.</li>
+    <li><b>Смена во время работы</b>: выбранная Германия показывает «переключаем…», а карточка остаётся на Финляндии с подписью «Переключаемся на Германию». Активным маршрут станет только после смены.</li>
+    <li><b>Без анимации</b> состояния всё равно различимы: подпись, цвет обводки и текст статуса.</li>
+  </ul>
+  <div class="stage"><div class="winbox">
+    <div class="win w" style="width:320px;grid-template-rows:40px minmax(0,1fr)">
+      <div class="tb"><span class="brand"><span class="mark">TF</span>Подключение</span></div>
+      <div class="ct" style="background:radial-gradient(ellipse at 50% 30%,var(--glowwait) 0%,transparent 55%)">
+        <div class="hero wait" style="flex:1">
+          <div class="spc"></div>
+          <div class="power wait"><svg class="ico"><use href="#i-power"/></svg></div>
+          <div class="st"><b>Подключаемся…</b><span>Нажмите, чтобы отменить</span></div>
+          <div class="spc"></div>
+          <div class="conn"><div class="head"><span class="flag f-fi"></span><div class="z"><b>Финляндия</b><small>через Автовыбор</small></div></div>
+            <div class="met two"><div><small>Этап</small><span style="font-size:13px">Поднимаем туннель…</span></div><div><small>Шаг</small><span class="mono" style="color:var(--warn);font-size:13px">3 из 4</span></div></div></div>
+          <div class="lockline" style="width:100%"><svg class="ico s"><use href="#i-lock"/></svg>Дождитесь завершения подключения</div>
+          <div class="list" style="width:100%">
+            <div class="r dimall"><span class="flag f-de"></span><span class="n">Германия</span><span class="lat"><span class="ms g">48</span></span></div>
+            <div class="r dimall on"><span class="flag f-fi"></span><span class="n">Финляндия</span><span class="lat"><span class="ms g">41</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="win w" style="width:320px">
+      <div class="tb"><span class="brand"><span class="mark">TF</span>Ошибка</span></div>
+      <div class="ct">
+        <div class="hero err" style="flex:1">
+          <div class="spc"></div>
+          <div class="power err"><svg class="ico"><use href="#i-power"/></svg></div>
+          <div class="st"><b style="color:var(--bad)">Не удалось подключиться</b><span>Сервер не ответил за 15 с. Повторите или выберите другой маршрут</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center"><span class="btn pri sm">Повторить</span><span class="btn sm">Другой маршрут</span><span class="btn sm ghost">Найти неполадки</span></div>
+          <div class="spc"></div>
+          <div class="conn"><div class="head"><span class="flag f-se"></span><div class="z"><b>Швеция</b><small>выбрано вручную · Стокгольм</small></div></div>
+            <div class="met two"><div><small>Статус</small><span style="color:var(--bad);font-size:13px">Сервер не отвечает</span></div><div><small>Пинг</small><span class="mono" style="color:var(--bad)">—</span></div></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="win w" style="width:320px">
+      <div class="tb"><span class="brand"><span class="mark">TF</span>Смена маршрута</span></div>
+      <div class="ct glow">
+        <div class="hero on" style="flex:1">
+          <div class="spc"></div>
+          <div class="power on"><svg class="ico"><use href="#i-power"/></svg></div>
+          <div class="st"><b>Защищено</b><span class="time">01:43:10</span></div>
+          <div class="spc"></div>
+          <div class="conn"><div class="head"><span class="flag f-fi"></span><div class="z"><b>Финляндия</b><small style="color:var(--warn)">Переключаемся на Германию…</small></div><svg class="ico s spin" style="color:var(--warn)"><use href="#i-refresh"/></svg></div>
+            <div class="met"><div><small>↓ Загр.</small><span class="mono" style="font-size:13px">7.9 МБ/с</span></div><div><small>↑ Отд.</small><span class="mono" style="font-size:13px">190 КБ/с</span></div><div><small>Задержка</small><span class="mono" style="color:var(--ok);font-size:13px">41 мс</span></div></div></div>
+          <div class="list" style="width:100%">
+            <div class="r"><span class="flag f-de"></span><span class="n">Германия</span><span class="busy"><svg class="ico s spin"><use href="#i-refresh"/></svg>переключаем…</span></div>
+            <div class="r on"><span class="flag f-fi"></span><span class="n">Финляндия</span><span class="lat"><span class="ms g">41</span></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+</section>
+
+<!-- ============ 4 ============ -->
+<section class="sec">
+  <span class="tag">Экран 4 · Поиск и подписки в заголовке <span class="os">macOS</span></span>
+  <h2>Поиск по всем группам и быстрая смена подписки</h2>
+  <ul class="notes">
+    <li><b>⌘F (Ctrl+F)</b> — поиск сразу по режимам и странам всех групп, в любой раскладке. Совпадение подсвечено, справа видна группа. Esc закрывает.</li>
+    <li><b>Меню подписки</b> теперь несёт подробности, которые убраны из заголовка: кольцо трафика, остаток, срок. Истёкшая помечена «Истекла».</li>
+    <li><b>Во время подключения</b> сменить подписку нельзя: строки неактивны, внизу пояснение.</li>
+    <li><b>Внизу меню</b> «Добавить» и «Все подписки».</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win m">
+    <header data-tb="mac" data-sub="ok" data-open="1"></header>
+    <div class="body">
+      <nav data-rail="home" data-acc="ok"></nav>
+      <div class="ct home-ct">
+        <div class="home">
+          <div class="hero">
+            <div class="spc"></div>
+            <div class="power off"><svg class="ico"><use href="#i-power"/></svg></div>
+            <div class="st"><b>Не защищено</b><span>Нажмите, чтобы подключиться</span></div>
+            <div class="spc"></div>
+          </div>
+          <div class="routes">
+            <div class="rh"><span class="search act"><svg class="ico s" style="color:var(--accent)"><use href="#i-search"/></svg>герм<span style="border-left:1.5px solid var(--fg);height:14px"></span><span class="kbd">Esc</span></span></div>
+            <div class="lbl"><span class="cap">Найдено 4 в 3 группах</span></div>
+            <div class="list">
+              <div class="r"><span class="flag f-de"></span><span class="n"><mark>Герм</mark>ания <small>группа VPN</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">48</span></span></div>
+              <div class="r on"><span class="flag f-de"></span><span class="n"><mark>Герм</mark>ания · Франкфурт 2 <small>группа Германия</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">51</span></span></div>
+              <div class="r"><span class="flag f-de"></span><span class="n"><mark>Герм</mark>ания · Берлин <small>группа Германия</small></span><span class="lat"><span class="bars b2"><i></i><i></i><i></i><i></i></span><span class="ms y">118</span></span></div>
+              <div class="r"><span class="flag f-de"></span><span class="n"><mark>Герм</mark>ания torrent <small>группа Прочее</small></span><span class="lat"><span class="ms n" style="min-width:0">не мерили</span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="pop" style="left:300px;top:46px;width:330px">
+      <div class="ph2"><span>Мои подписки</span><span>3</span></div>
+      <div class="prow on"><span class="lg brand">T</span><div class="z"><b>TerrieFlow · Premium Pro</b><small>Безлимит · до 30.11 · 12 дн.</small></div><span class="ring" style="--p:60%"></span></div>
+      <div class="prow"><span class="lg grey">F</span><div class="z"><b>Fjord VPN</b><small>87.6 из 100 GiB · ещё 2 дн.</small></div><span class="ring" style="--p:88%;--rc:var(--warn)"></span></div>
+      <div class="prow"><span class="lg grey">Л</span><div class="z"><b>Локальный профиль</b><small>без срока</small></div><span class="pill bad">Истекла</span></div>
+      <div class="acts"><span class="btn sm"><svg class="ico s"><use href="#i-plus"/></svg>Добавить</span><span class="btn sm ghost">Все подписки</span></div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 5 ============ -->
+<section class="sec">
+  <span class="tag">Экран 5 · Главная <span class="os">Windows</span></span>
+  <h2>Подписка аккаунта истекла</h2>
+  <ul class="notes">
+    <li><b>Кнопка приглушена</b> — пятое состояние: серая, без свечения, с подписью «Продлите подписку, чтобы подключиться».</li>
+    <li><b>Вместо маршрутов</b> — карточка продления: тариф, дата окончания, резервный доступ.</li>
+    <li><b>«Продлить»</b> открывает личный кабинет, <b>«Проверить»</b> спрашивает статус и пишет время проверки.</li>
+    <li><b>Сторонние подписки</b> работают как обычно, их можно выбрать в заголовке.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win w">
+    <header data-tb="win" data-sub="exp"></header>
+    <div class="body">
+      <nav data-rail="home" data-acc="exp"></nav>
+      <div class="ct home-ct">
+        <div class="home">
+          <div class="hero">
+            <div class="spc"></div>
+            <div class="power lock"><svg class="ico"><use href="#i-power"/></svg></div>
+            <div class="st"><b style="color:var(--mute)">Недоступно</b><span>Продлите подписку, чтобы подключиться</span></div>
+            <div class="spc"></div>
+          </div>
+          <div class="card" style="padding:18px;display:flex;flex-direction:column;gap:12px;border-color:var(--badline);align-self:start">
+            <div style="display:flex;gap:12px;align-items:center"><span style="width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:var(--badbg);color:var(--bad)"><svg class="ico"><use href="#i-shield"/></svg></span><div><b style="font-size:17px;display:block">Срок подписки истёк</b><span style="color:var(--mute);font-size:13px">Premium Pro · закончилась 24 октября 2026</span></div></div>
+            <p style="font-size:13.5px">Продлите подписку TerrieFlow, чтобы снова пользоваться её маршрутами. Резервного доступа хватит на 72 часа и 1 ГБ.</p>
+            <div style="display:flex;gap:8px"><span class="btn pri"><svg class="ico s"><use href="#i-ext"/></svg>Продлить подписку</span><span class="btn"><svg class="ico s"><use href="#i-refresh"/></svg>Проверить</span></div>
+            <span style="color:var(--mute);font-size:12px">Последняя проверка: <span class="mono">14:32</span> · <span class="link">Открыть «Подписки»</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 6 ============ -->
+<section class="sec">
+  <span class="tag">Экран 6 · Подписки <span class="os">macOS</span></span>
+  <h2>Несколько подписок и добавление по ссылке</h2>
+  <ul class="notes">
+    <li><b>Активная сверху</b>: срок с полоской, трафик, резервный доступ, «Продлить» и «Обновить». Карточка без цветной заливки, акцент только на кнопке.</li>
+    <li><b>Остальные списком</b>: «Сделать активной», обновить, изменить ссылку, удалить. Удаление подтверждается прямо в строке.</li>
+    <li><b>Длинные названия</b> обрезаются многоточием только в строке; полное название видно в подсказке и в меню подписки.</li>
+    <li><b>Добавить</b>: поле ссылки, «Вставить», «Добавить». Ссылка из браузера спрашивает подтверждение с доменом источника.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win m">
+    <header data-tb="mac" data-sub="ok"></header>
+    <div class="body">
+      <nav data-rail="subs" data-acc="ok"></nav>
+      <div class="ct">
+        <div class="ph"><div><b>Подписки</b><small>До 100 подписок · ссылки хранятся только на этом устройстве</small></div><span class="btn sm"><svg class="ico s"><use href="#i-plus"/></svg>Добавить</span></div>
+        <div class="card" style="padding:14px;display:flex;flex-direction:column;gap:12px">
+          <div style="display:flex;align-items:center;gap:12px"><span class="lg brand" style="width:36px;height:36px;font-size:14px;border-radius:10px">T</span><div style="flex:1;min-width:0"><b style="font-size:15px">TerrieFlow · Premium Pro</b><div style="color:var(--mute);font-size:12.5px">Из аккаунта · обновлена сегодня в <span class="mono">10:27</span></div></div><span class="pill ok">Активна</span></div>
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px">
+            <div style="display:flex;flex-direction:column;gap:3px"><span class="cap">Оплачено до</span><b class="mono" style="font-size:14px">30.11.2026</b><div class="meter"><i style="width:60%"></i></div></div>
+            <div style="display:flex;flex-direction:column;gap:3px"><span class="cap">Трафик</span><b style="font-size:14px">Безлимитный</b><span style="color:var(--mute);font-size:12px">использовано 14,9 ГБ</span></div>
+            <div style="display:flex;flex-direction:column;gap:3px"><span class="cap">После окончания</span><b style="font-size:14px">72 часа, 1 ГБ</b><span style="color:var(--mute);font-size:12px">резервный доступ</span></div>
+          </div>
+          <div style="display:flex;gap:8px"><span class="btn sm pri"><svg class="ico s"><use href="#i-ext"/></svg>Продлить</span><span class="btn sm"><svg class="ico s"><use href="#i-refresh"/></svg>Обновить</span></div>
+        </div>
+        <div class="set">
+          <div><span class="lg grey">F</span><div class="t"><b>Fjord VPN · Семейный тариф на 5 устройств с безлимитом</b><small>fjord.example · 87.6 из 100 GiB · до 14 окт.</small></div><span class="btn sm">Сделать активной</span><span class="tbi"><svg class="ico s"><use href="#i-refresh"/></svg></span><span class="tbi"><svg class="ico s"><use href="#i-edit"/></svg></span><span class="tbi"><svg class="ico s"><use href="#i-trash"/></svg></span></div>
+          <div style="background:var(--banbad)"><span class="lg grey">Л</span><div class="t"><b>Локальный профиль</b><small style="color:var(--bad)">Удалить подписку и её маршруты с этого компьютера?</small></div><span class="btn sm ghost">Отмена</span><span class="btn sm danger">Удалить</span></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="inp f" style="flex:1"><svg class="ico s" style="color:var(--accent)"><use href="#i-link"/></svg>https://sub.terrieflow.shop/…</span><span class="btn sm">Вставить</span><span class="btn sm pri">Добавить</span></div>
+      </div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 7 ============ -->
+<section class="sec">
+  <span class="tag">Экран 7 · Состояние <span class="os">Windows</span></span>
+  <h2>Компоненты, прокси для программ и журнал</h2>
+  <ul class="notes">
+    <li><b>Итог сверху</b> — одна строка с кнопкой проверки, без крупной иконки. Компоненты понятными словами, технические имена — моноширинным 12 px.</li>
+    <li><b>Прокси для программ</b> — адреса по маршрутам с копированием.</li>
+    <li><b>Журнал</b> 12 px моноширинным, фильтры «Все · Система · Ошибки · Ядра», повторы схлопнуты. Подсказка простыми словами — тонкой строкой, а не цветной плашкой.</li>
+    <li><b>Страница прокручивается</b>, если окно ниже: журнал не обрезается.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win w">
+    <header data-tb="win" data-sub="ok"></header>
+    <div class="body">
+      <nav data-rail="status" data-acc="ok"></nav>
+      <div class="ct">
+        <div class="ph"><div><b>Состояние</b><small>Всё, что нужно, если что-то пошло не так</small></div><div style="display:flex;gap:8px"><span class="btn sm ghost"><svg class="ico s"><use href="#i-dash"/></svg>Открыть дашборд</span><span class="btn sm"><svg class="ico s"><use href="#i-download"/></svg>Сохранить лог…</span></div></div>
+        <div class="card" style="display:flex;align-items:center;gap:10px;padding:10px 12px"><span class="okdot" style="font-size:13.5px;color:var(--fg)">Всё работает</span><span style="color:var(--mute);font-size:12.5px;flex:1">проверено в <span class="mono">12:10</span> · 3 из 3 компонентов готовы</span><span class="btn sm pri">Проверить подключение</span></div>
+        <div class="health">
+          <div><span style="display:flex;justify-content:space-between;gap:6px"><b>Шифрованный канал</b><span class="okdot">Готов</span></span><small>Xray</small></div>
+          <div><span style="display:flex;justify-content:space-between;gap:6px"><b>Правила маршрутов</b><span class="okdot">Готов</span></span><small>Mihomo</small></div>
+          <div><span style="display:flex;justify-content:space-between;gap:6px"><b>Весь трафик</b><span class="okdot">Готов</span></span><small>TUN</small></div>
+        </div>
+        <div class="cols2" style="grid-template-columns:270px minmax(0,1fr)">
+          <div class="col">
+            <span class="cap">Прокси для других программ</span>
+            <div class="set">
+              <div><span class="flag f-fi"></span><div class="t"><b>Финляндия</b><small class="mono">127.0.0.1:7891</small></div><span class="tbi"><svg class="ico s"><use href="#i-copy"/></svg></span></div>
+              <div><span class="flag f-de"></span><div class="t"><b>Германия</b><small class="mono">127.0.0.1:7892</small></div><span class="tbi"><svg class="ico s"><use href="#i-copy"/></svg></span></div>
+              <div><span class="flag f-nl"></span><div class="t"><b>Нидерланды</b><small class="mono">127.0.0.1:7893</small></div><span class="tbi"><svg class="ico s"><use href="#i-copy"/></svg></span></div>
+            </div>
+          </div>
+          <div class="col">
+            <div style="display:flex;justify-content:space-between;align-items:center"><span class="cap">Журнал</span><span class="seg"><span class="on">Все</span><span>Система</span><span>Ошибки</span><span>Ядра</span></span></div>
+            <div class="ban slim info"><span class="ib"><svg class="ico s"><use href="#i-alert"/></svg></span><small><b style="font-size:12.5px">Telegram</b> не достучался до своих серверов 12 раз за минуту. Попробуйте «Макс. доступность» или другую страну.</small></div>
+            <div class="log">
+              <div><time>12:10:19</time><span class="lv w">WARN</span><span class="msg">Telegram.exe → 149.154.167.41:443 — таймаут</span><span class="x">×12</span></div>
+              <div><time>12:09:02</time><span class="lv i">INFO</span><span class="msg">Маршрут: Автовыбор → Финляндия (41 мс)</span></div>
+              <div><time>10:27:26</time><span class="lv i">INFO</span><span class="msg">Подписка обновлена, 9 локаций</span></div>
+              <div><time>10:27:24</time><span class="lv i">INFO</span><span class="msg">Подключено, весь трафик через VPN</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 8 ============ -->
+<section class="sec">
+  <span class="tag">Экран 8 · Устранение неполадок <span class="os">macOS</span></span>
+  <h2>Проверка, найденное и исправления</h2>
+  <ul class="notes">
+    <li><b>Шаги</b> сверху, текущий выделен синим, пройденный — зелёной галочкой.</li>
+    <li><b>Найденное с галочками</b>: пользователь сам выбирает, что исправить. Метки «Права администратора» и «Нужна перезагрузка» видны заранее.</li>
+    <li><b>«Исправить выбранное»</b> применяет и предлагает «Подключиться снова». Ничего не нашли — «Написать в поддержку» с журналом.</li>
+    <li><b>Это концепция</b>: автоматические исправления потребуют отдельной реализации в клиенте.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win m">
+    <header data-tb="mac" data-sub="ok"></header>
+    <div class="body">
+      <nav data-rail="settings" data-acc="ok"></nav>
+      <div class="ct">
+        <div class="ph"><div><b>Устранение неполадок</b><small>Нашли 3 причины, которые могут мешать подключению</small></div><span class="link mute">← Настройки</span></div>
+        <div class="steps"><span class="done"><svg class="ico s"><use href="#i-check"/></svg>Проверка</span><span class="cur">2 · Исправления</span><span>3 · Подключение</span></div>
+        <div class="card">
+          <div class="find"><span class="cb on"><svg class="ico s" style="width:12px;height:12px"><use href="#i-check"/></svg></span><div class="z"><b>Включён системный прокси другой программы</b><small>Clash Verge оставил свои настройки прокси. Вернём системные.</small></div></div>
+          <div class="find"><span class="cb on"><svg class="ico s" style="width:12px;height:12px"><use href="#i-check"/></svg></span><div class="z"><b>Сетевое расширение TerrieFlow выключено</b><small>Включим его в системных настройках.</small></div><span class="pill mute">Нужен пароль</span></div>
+          <div class="find"><span class="cb"></span><div class="z"><b>Сетевой адаптер туннеля повреждён</b><small>Переустановим адаптер. Может понадобиться перезагрузка.</small></div><span class="pill warn">Нужна перезагрузка</span></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center"><span class="btn pri">Исправить выбранное</span><span class="btn ghost">Пропустить</span><span style="flex:1"></span><span class="link">Другие инструменты</span></div>
+      </div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 9 ============ -->
+<section class="sec">
+  <span class="tag">Экран 9 · Настройки <span class="os">Windows</span></span>
+  <h2>Подключение, приложение, обновления, помощь</h2>
+  <ul class="notes">
+    <li><b>Как направлять трафик</b> — две карточки. Пока VPN включён, выбор закрыт с подписью «Применится при следующем подключении».</li>
+    <li><b>Мгновенное подключение</b> — тонкая строка вместо цветного баннера: это предложение, а не предупреждение.</li>
+    <li><b>Тема</b>: «Как в системе / Тёмная / Светлая». Подключение после входа доступно, только когда включён автозапуск.</li>
+    <li><b>Опасная зона</b> — в конце страницы, удаление в два нажатия. Страница прокручивается, все действия доступны.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win w">
+    <header data-tb="win" data-sub="ok"></header>
+    <div class="body">
+      <nav data-rail="settings" data-acc="ok"></nav>
+      <div class="ct">
+        <div class="ph"><div><b>Настройки</b><small>Подключение, приложение и обновления</small></div></div>
+        <div class="cols2">
+          <div class="col">
+            <span class="cap">Подключение</span>
+            <div class="set">
+              <div style="flex-direction:column;align-items:stretch;gap:7px"><div class="t"><b>Как направлять трафик</b><small>Применится при следующем подключении</small></div>
+                <div class="choice"><div><b>Системный прокси</b><small>Браузеры и большинство программ, без прав администратора</small></div><div class="on"><b>Весь трафик</b><small>Все программы и игры (TUN), нужны права администратора</small></div></div></div>
+              <div><span class="ic"><svg class="ico s"><use href="#i-power"/></svg></span><div class="t"><b>Подключаться после входа</b><small>Когда появится сеть и подписка будет готова</small></div><span class="sw on"></span></div>
+              <div><span class="ic"><svg class="ico s"><use href="#i-link"/></svg></span><div class="t"><b>Локальный прокси</b><small class="mono">127.0.0.1:10780</small></div><span class="btn sm"><svg class="ico s"><use href="#i-copy"/></svg>Копировать</span></div>
+            </div>
+            <div class="ban slim info"><span class="ib"><svg class="ico s"><use href="#i-bolt"/></svg></span><div class="z"><small><b style="font-size:12.5px">Мгновенное подключение.</b> Установите службу: один запрос прав, дальше без запросов</small></div><span class="btn sm">Установить</span></div>
+            <span class="cap">Опасная зона</span>
+            <div class="set" style="border-color:var(--badline)"><div><div class="t"><b>Удалить все данные</b><small>Подписки, настройки и журнал на этом компьютере. Подписка в аккаунте останется</small></div><span class="btn sm danger">Удалить…</span></div></div>
+          </div>
+          <div class="col">
+            <span class="cap">Приложение</span>
+            <div class="set">
+              <div><span class="ic"><svg class="ico s"><use href="#i-app"/></svg></span><div class="t"><b>Запускать при входе в Windows</b></div><span class="sw on"></span></div>
+              <div><span class="ic"><svg class="ico s"><use href="#i-theme"/></svg></span><div class="t"><b>Тема</b></div><span class="seg"><span>Как в системе</span><span class="on">Тёмная</span><span >Светлая</span></span></div>
+              <div><span class="ic"><svg class="ico s"><use href="#i-lang"/></svg></span><div class="t"><b>Язык / Language</b></div><span class="seg"><span class="on">Русский</span><span>English</span></span></div>
+            </div>
+            <span class="cap">Обновления</span>
+            <div class="set"><div><span class="ic"><svg class="ico s"><use href="#i-download"/></svg></span><div class="t"><b>Версия 1.1.17</b><small>Скачиваем 1.1.18 · <span class="mono">62%</span></small><div class="prog" style="width:150px"><i></i></div></div><span class="btn sm ghost">Отменить</span></div></div>
+            <span class="cap">Помощь</span>
+            <div class="set"><div><span class="ic"><svg class="ico s"><use href="#i-wrench"/></svg></span><div class="t"><b>Устранить неполадки</b><small>Антивирус, другие VPN, прокси, порты</small></div><svg class="ico s" style="color:var(--mute)"><use href="#i-chev"/></svg></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 10 ============ -->
+<section class="sec">
+  <span class="tag">Экран 10 · Аккаунт и первый запуск <span class="os">macOS</span></span>
+  <h2>Вход в аккаунт и меню аккаунта</h2>
+  <ul class="notes">
+    <li><b>Первый запуск</b>: «Войти через Telegram», «Войти по почте», ниже поле для ссылки на подписку без аккаунта. В заголовке ещё нет карточки подписки.</li>
+    <li><b>Окно входа по почте</b>: поля с подписями 12 px, ошибка под полем, «Забыли пароль?» и «Зарегистрироваться».</li>
+    <li><b>Меню аккаунта</b> открывается по карточке внизу меню: «Обновить», «Открыть кабинет», «Выйти».</li>
+    <li><b>Ошибки</b> пишутся под полем и объясняют, что делать.</li>
+  </ul>
+  <div class="stage"><div class="winbox"><div class="win m">
+    <header data-tb="mac" data-sub="none"></header>
+    <div class="body">
+      <nav data-rail="home" data-acc="guest"></nav>
+      <div class="ct" style="align-items:center;justify-content:center">
+        <div style="width:340px;display:flex;flex-direction:column;gap:10px;text-align:center">
+          <span class="mark" style="width:52px;height:52px;border-radius:15px;font-size:18px;margin:0 auto">TF</span>
+          <b style="font-size:20px">TerrieFlow</b>
+          <span style="color:var(--mute);font-size:13.5px;margin-top:-6px">Войдите, и подписка загрузится сама</span>
+          <span class="btn pri"><svg class="ico s"><use href="#i-send"/></svg>Войти через Telegram</span>
+          <span class="btn"><svg class="ico s"><use href="#i-mail"/></svg>Войти по почте</span>
+          <div class="or">или без аккаунта</div>
+          <span class="inp"><svg class="ico s"><use href="#i-link"/></svg>Вставить ссылку на подписку</span>
+        </div>
+      </div>
+    </div>
+    <div class="scrim"></div>
+    <div class="modal">
+      <div style="display:flex;align-items:center;gap:12px"><span class="av" style="width:36px;height:36px"><svg class="ico s"><use href="#i-mail"/></svg></span><div style="flex:1"><h4>Вход в TerrieFlow</h4><span style="color:var(--mute);font-size:12.5px">Почта и пароль от личного кабинета</span></div><svg class="ico" style="color:var(--mute)"><use href="#i-x"/></svg></div>
+      <div class="field"><label>Электронная почта</label><span class="inp f">alexey@example.com</span></div>
+      <div class="field"><label>Пароль</label><span class="inp" style="justify-content:space-between">••••••••••<svg class="ico s"><use href="#i-lock"/></svg></span><span style="color:var(--bad);font-size:12.5px">Неверная почта или пароль. Проверьте раскладку или восстановите пароль</span></div>
+      <span class="btn pri">Войти</span>
+      <div style="display:flex;justify-content:center;gap:20px"><span class="link">Забыли пароль?</span><span class="link">Зарегистрироваться</span></div>
+      <span class="btn ghost sm"><svg class="ico s"><use href="#i-send"/></svg>Вернуться ко входу через Telegram</span>
+    </div>
+  </div></div></div>
+</section>
+
+<!-- ============ 11 ============ -->
+<section class="sec">
+  <span class="tag">Окно 850 × 560 <span class="os">Windows</span></span>
+  <h2>Компактное окно: главная и настройки</h2>
+  <ul class="notes">
+    <li><b>Главная остаётся двухколоночной</b>: меню 168 px, колонка подключения 268 px, кнопка 100 px. Режимы встают сеткой 2 × 2, плитки одной высоты.</li>
+    <li><b>Список стран прокручивается</b> внутри своей карточки, выбранная строка всегда видна при открытии.</li>
+    <li><b>Настройки в одну колонку</b> и прокручиваются целиком: опасная зона и помощь ниже, ничего не обрезано.</li>
+    <li><b>Длинное название подписки</b> в заголовке сокращается многоточием, полное — в подсказке и меню. Размеры заданы так, что при масштабе 125–150% окно просто становится больше; это нужно проверить на реальном клиенте.</li>
+  </ul>
+  <div class="stage"><div class="winbox" style="flex-direction:column;gap:28px">
+    <div class="win w sm">
+      <header data-tb="win" data-sub="long"></header>
+      <div class="body">
+        <nav data-rail="home" data-acc="ok"></nav>
+        <div class="ct home-ct glow">
+          <div class="home">
+            <div class="hero on">
+              <div class="spc"></div>
+              <div class="power on"><svg class="ico"><use href="#i-power"/></svg></div>
+              <div class="st"><b>Защищено</b><span class="time">01:42:53</span></div>
+              <div class="spc"></div>
+              <div class="conn">
+                <div class="head"><span class="flag f-fi"></span><div class="z"><b>Финляндия</b><small>через Автовыбор · Хельсинки</small></div></div>
+                <div class="met"><div><small>↓ Загр.</small><span class="mono" style="font-size:13px">8.4 МБ/с</span></div><div><small>↑ Отд.</small><span class="mono" style="font-size:13px">210 КБ/с</span></div><div><small>Задержка</small><span class="mono" style="color:var(--ok);font-size:13px">46 мс</span></div></div>
+              </div>
+            </div>
+            <div class="routes">
+              <div data-search="win"></div>
+              <div data-modes="auto"></div>
+              <div class="lbl"><span class="cap">Страны</span><span>9</span></div>
+              <div class="list">
+                <div class="r"><span class="flag f-ro"></span><span class="n">Румыния <small>Бухарест</small></span><span class="lat"><span class="bars b2"><i></i><i></i><i></i><i></i></span><span class="ms y">121</span></span></div>
+                <div class="r"><span class="flag f-de"></span><span class="n">Германия <small>Франкфурт</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">48</span></span></div>
+                <div class="r on"><span class="flag f-fi"></span><span class="n">Финляндия <small>Хельсинки</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">41</span></span></div>
+                <div class="r"><span class="flag f-nl"></span><span class="n">Нидерланды <small>Амстердам</small></span><span class="lat"><span class="bars b3"><i></i><i></i><i></i><i></i></span><span class="ms g">62</span></span></div>
+                <div class="r na"><span class="flag f-se"></span><span class="n">Швеция</span><span class="tagna">не отвечает</span><span class="lat"><span class="bars b1"><i></i><i></i><i></i><i></i></span><span class="ms r">—</span></span></div>
+                <div class="r"><span class="flag f-pl"></span><span class="n">Польша <small>Варшава</small></span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">57</span></span></div>
+                <div class="r"><span class="flag f-us"></span><span class="n">США <small>Нью-Йорк</small></span><span class="lat"><span class="bars b2"><i></i><i></i><i></i><i></i></span><span class="ms y">132</span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="win w sm">
+      <header data-tb="win" data-sub="ok"></header>
+      <div class="body">
+        <nav data-rail="settings" data-acc="ok"></nav>
+        <div class="ct">
+          <div class="ph"><div><b>Настройки</b><small>Подключение, приложение и обновления</small></div></div>
+          <div class="cols2">
+            <div class="col">
+              <span class="cap">Подключение</span>
+              <div class="set">
+                <div style="flex-direction:column;align-items:stretch;gap:7px"><div class="t"><b>Как направлять трафик</b><small>Применится при следующем подключении</small></div>
+                  <div class="choice"><div><b>Системный прокси</b><small>Браузеры и большинство программ, без прав администратора</small></div><div class="on"><b>Весь трафик</b><small>Все программы и игры (TUN), нужны права администратора</small></div></div></div>
+                <div><span class="ic"><svg class="ico s"><use href="#i-power"/></svg></span><div class="t"><b>Подключаться после входа</b><small>Когда появится сеть и подписка будет готова</small></div><span class="sw on"></span></div>
+                <div><span class="ic"><svg class="ico s"><use href="#i-link"/></svg></span><div class="t"><b>Локальный прокси</b><small class="mono">127.0.0.1:10780</small></div><span class="btn sm"><svg class="ico s"><use href="#i-copy"/></svg>Копировать</span></div>
+              </div>
+              <span class="cap">Приложение</span>
+              <div class="set">
+                <div><span class="ic"><svg class="ico s"><use href="#i-app"/></svg></span><div class="t"><b>Запускать при входе в Windows</b></div><span class="sw on"></span></div>
+                <div><span class="ic"><svg class="ico s"><use href="#i-theme"/></svg></span><div class="t"><b>Тема</b></div><span class="seg"><span>Как в системе</span><span class="on">Тёмная</span><span >Светлая</span></span></div>
+              </div>
+              <span class="cap">Помощь и опасная зона — ниже, прокрутите</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div></div>
+</section>
+
+<!-- ============ 12 трей ============ -->
+<section class="sec">
+  <span class="tag">Экран 12 · Трей Windows и строка меню macOS</span>
+  <h2>Управление без открытого окна</h2>
+  <ul class="notes">
+    <li><b>Компактная карточка</b>: кнопка 40 px, статус, маршрут, пинг и таймер — та же типографика, что в окне.</li>
+    <li><b>Режим и страны</b> — те же строки с полосками и общей колонкой задержки, названия режимов как на главной.</li>
+    <li><b>«Открыть» и «Выйти»</b> — две отдельные кнопки. «Выйти» отключает VPN и закрывает приложение.</li>
+    <li><b>Закрытие окна</b> прячет его, VPN продолжает работать. Значок зелёный — защищено, серый — нет.</li>
+  </ul>
+  <div class="stage"><div class="trays">
+    <div class="traycap">
+      <div class="tray">
+        <div class="th"><span class="mark">TF</span><b style="font-size:13px">TerrieFlow</b><span class="d">Premium Pro · 12 дн.</span></div>
+        <div class="mini"><span class="minipw"><svg class="ico"><use href="#i-power"/></svg></span><div class="z"><b>Защищено</b><small>Финляндия · <span class="mono">41 мс · 01:42:53</span></small></div></div>
+        <div class="lbl2">Режим</div>
+        <div class="r on"><svg class="ico s" style="color:var(--accent);width:22px"><use href="#i-bolt"/></svg><span class="n">Автовыбор</span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">46</span></span></div>
+        <div class="lbl2">Страны</div>
+        <div class="r"><span class="flag f-de"></span><span class="n">Германия</span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">48</span></span></div>
+        <div class="r"><span class="flag f-nl"></span><span class="n">Нидерланды</span><span class="lat"><span class="bars b3"><i></i><i></i><i></i><i></i></span><span class="ms g">62</span></span></div>
+        <div class="r na"><span class="flag f-se"></span><span class="n">Швеция</span><span class="tagna">не отвечает</span><span class="lat"><span class="ms r">—</span></span></div>
+        <div class="tf"><span class="btn sm"><svg class="ico s"><use href="#i-open"/></svg>Открыть</span><span class="btn sm ghost"><svg class="ico s"><use href="#i-exit"/></svg>Выйти</span></div>
+      </div>
+      <div class="bar taskbar"><span>RU</span><span class="trayicon">TF</span><span class="mono">12:44</span></div>
+      <b>Windows · трей</b><span>Открывается по клику на значок у часов, закрывается при клике мимо. Размер запоминается.</span>
+    </div>
+    <div class="traycap">
+      <div class="bar menubar"><span class="trayicon">TF</span><span>Wi-Fi</span><span class="mono">Ср 12:44</span></div>
+      <div class="tray">
+        <div class="mini"><span class="minipw"><svg class="ico"><use href="#i-power"/></svg></span><div class="z"><b>Защищено</b><small>Финляндия · <span class="mono">41 мс · 01:42:53</span></small></div><span class="sw on"></span></div>
+        <div class="lbl2">Режим</div>
+        <div class="r on"><svg class="ico s" style="color:var(--accent);width:22px"><use href="#i-bolt"/></svg><span class="n">Автовыбор</span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">46</span></span></div>
+        <div class="lbl2">Страны</div>
+        <div class="r"><span class="flag f-de"></span><span class="n">Германия</span><span class="lat"><span class="bars b4"><i></i><i></i><i></i><i></i></span><span class="ms g">48</span></span></div>
+        <div class="r"><span class="flag f-nl"></span><span class="n">Нидерланды</span><span class="lat"><span class="bars b3"><i></i><i></i><i></i><i></i></span><span class="ms g">62</span></span></div>
+        <div class="tf"><span class="btn sm">Открыть <span class="kbd" style="margin-left:2px">⌘O</span></span><span class="btn sm ghost">Выйти <span class="kbd" style="margin-left:2px">⌘Q</span></span></div>
+      </div>
+      <b>macOS · строка меню</b><span>Переключатель вместо крупной кнопки, как принято в строке меню. Значок в Dock можно скрыть.</span>
+    </div>
+  </div></div>
+</section>
+
+<section class="sec">
+  <h2>Чем macOS отличается от Windows</h2>
+  <div class="principles">
+    <div class="pr"><b>Заголовок</b><span>Светофор слева, карточка подписки по центру, справа обновление и уведомления. На Windows знак и название слева, кнопки окна справа.</span></div>
+    <div class="pr"><b>Весь трафик</b><span>На Windows — служба и TUN с одним запросом прав. На macOS — системное сетевое расширение, разрешение один раз в «Системных настройках». Это концепция, клиента для macOS пока нет.</span></div>
+    <div class="pr"><b>Сочетания клавиш</b><span>Ctrl → ⌘. Настройки по ⌘, как в любом приложении macOS.</span></div>
+    <div class="pr"><b>Автозапуск</b><span>«Запускать при входе в Windows» → «Открывать при входе в систему».</span></div>
+  </div>
+</section>
+
+<section class="sec">
+  <h2>Где каждая функция живёт на разных устройствах</h2>
+  <p style="font-size:14px">Все функции текущего клиента для Windows. Фиолетовым — то, что пришло с телефона и чего в клиенте сейчас нет.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Функция</th><th>Windows · macOS</th><th>Телефон</th><th>Телевизор</th></tr></thead>
+    <tbody>
+      <tr><td>Подключение, таймер, скорость, задержка</td><td>Левая колонка главной, трей</td><td>Главная</td><td>Главная</td></tr>
+      <tr><td>Режимы: Автовыбор, Макс. скорость, YouTube без рекламы, Макс. доступность</td><td>Плитки справа</td><td>Плитки в шторке</td><td>Плитки в панели</td></tr>
+      <tr><td>Страны</td><td>Список справа, всегда открыт</td><td>Шторка</td><td>Панель справа</td></tr>
+      <tr><td>Поиск маршрута</td><td>Ctrl F / ⌘F, по всем группам</td><td>Поле в шторке</td><td>Голосом</td></tr>
+      <tr><td>Перемерить задержку</td><td>Спидометр у поиска, правый клик</td><td>Кнопка в шторке</td><td>—</td></tr>
+      <tr><td>Несколько подписок, смена активной</td><td>Карточка в заголовке, «Подписки»</td><td>Аккаунт</td><td>Аккаунт</td></tr>
+      <tr><td>Трафик, срок, остаток</td><td>Меню карточки подписки, «Подписки»</td><td>Аккаунт</td><td>Угол главной</td></tr>
+      <tr><td>Добавить по ссылке, ссылка из браузера</td><td>«Подписки», подтверждение ссылки</td><td>Первый запуск, «Аккаунт»</td><td>Через телефон по QR</td></tr>
+      <tr><td>Вход: Telegram, почта, регистрация</td><td>Первый запуск, карточка аккаунта</td><td>Первый запуск</td><td>QR-код</td></tr>
+      <tr><td>Истёкшая подписка, резервный доступ</td><td>Приглушённая кнопка, карточка продления</td><td>То же</td><td>То же</td></tr>
+      <tr><td>Объявления провайдера</td><td>Колокольчик в заголовке</td><td>Уведомление</td><td>Уведомление</td></tr>
+      <tr><td>Состояние, журнал, сохранение лога, прокси, дашборд</td><td>«Состояние»</td><td>Режим разработчика</td><td>—</td></tr>
+      <tr><td>Системный прокси или весь трафик, служба</td><td>Настройки</td><td>—</td><td>—</td></tr>
+      <tr><td>Мешающие VPN-программы, мастер неполадок</td><td>Баннер, Настройки → Помощь</td><td>«Не работает VPN»</td><td>Помощь</td></tr>
+      <tr><td>Обновления, язык, тема, удалить данные</td><td>Настройки</td><td>Магазин, Настройки</td><td>Магазин, Настройки</td></tr>
+      <tr><td>Быстрый выбор</td><td class="new">Нет в клиенте; заменён постоянной колонкой</td><td>Главная</td><td>Главная</td></tr>
+      <tr><td>Раздельный доступ по приложениям</td><td class="new">Нет в клиенте; кандидат на будущее</td><td>Настройки</td><td>Настройки</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="sec">
+  <h2>Клавиатура</h2>
+  <div class="tbl"><table style="min-width:560px">
+    <thead><tr><th>Windows</th><th>macOS</th><th>Действие</th></tr></thead>
+    <tbody>
+      <tr><td><span class="k">Ctrl F</span></td><td><span class="k">⌘F</span></td><td>Поиск по всем маршрутам, в любой раскладке</td></tr>
+      <tr><td><span class="k">Esc</span></td><td><span class="k">Esc</span></td><td>Закрыть поиск, меню или окно поверх</td></tr>
+      <tr><td><span class="k">Tab</span> <span class="k">↑ ↓</span></td><td><span class="k">Tab</span> <span class="k">↑ ↓</span></td><td>По кнопкам и строкам, фокус — синяя рамка</td></tr>
+      <tr><td><span class="k">Пробел</span> <span class="k">Enter</span></td><td><span class="k">Пробел</span> <span class="k">Return</span></td><td>Нажать кнопку или выбрать маршрут в фокусе</td></tr>
+      <tr><td>Правый клик</td><td>Ctrl-клик</td><td>Действия со строкой: перемерить задержку</td></tr>
+      <tr><td>—</td><td><span class="k">⌘,</span></td><td>Открыть настройки</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</div>
+
+<script>
+/* Повторяющиеся части окна (заголовок, меню, поиск, плитки режимов) собираются из шаблонов, чтобы быть одинаковыми на всех экранах. */
+(function(){
+const I=(id,c)=>`<svg class="ico${c?' '+c:''}"><use href="#i-${id}"/></svg>`;
+const SUB={
+  ok:{n:'Premium Pro',d:'12 дн.',c:''},
+  soon:{n:'Premium Pro',d:'1 дн.',c:'w'},
+  exp:{n:'Premium Pro',d:'истекла',c:'b'},
+  long:{n:'TerrieFlow · Семейный Premium Pro на 10 устройств',d:'12 дн.',c:''}
+};
+document.querySelectorAll('header[data-tb]').forEach(h=>{
+  const mac=h.dataset.tb==='mac', s=SUB[h.dataset.sub], open=h.dataset.open;
+  const card=s?`<span class="subcard ${open?'open':''}" title="${s.n}"><span class="lg brand">T</span><b>${s.n}</b><span class="d ${s.c}">${s.d}</span>${I('down','s')}</span>`:'';
+  const right=s?`<span class="tbi" title="Обновить подписку">${I('refresh','s')}</span><span class="tbi">${I('bell','s')}<i class="dot"></i></span>`:'';
+  h.className='tb';
+  h.innerHTML = mac
+    ? `<span class="lights"><i></i><i></i><i></i></span><span class="sp"></span>${card||'<span class="brand"><span class="mark">TF</span>TerrieFlow</span>'}<span class="sp"></span>${right}`
+    : `<span class="brand"><span class="mark">TF</span>TerrieFlow</span>${card}<span class="sp"></span>${right}<span class="wbtn">${I('min','s')}</span><span class="wbtn">${I('max','s')}</span><span class="wbtn">${I('x','s')}</span>`;
+});
+const ACC={
+  ok:`<div class="acc"><div class="top"><span class="av">А</span><div><b>Алексей</b><small>Premium Pro</small></div></div><small style="color:var(--mute);font-size:12px">до 30.11 · <span class="mono">12 дн.</span></small><div class="meter"><i style="width:60%"></i></div></div>`,
+  soon:`<div class="acc"><div class="top"><span class="av">А</span><div><b>Алексей</b><small>Premium Pro</small></div></div><small class="w" style="font-size:12px">остался 1 день</small><div class="meter w"><i style="width:96%"></i></div><span class="btn sm" style="color:var(--warn);border-color:var(--warnline)">Продлить</span></div>`,
+  exp:`<div class="acc"><div class="top"><span class="av">А</span><div><b>Алексей</b><small>Premium Pro</small></div></div><small class="b" style="font-size:12px">подписка истекла</small></div>`,
+  guest:`<div class="acc"><div class="top"><span class="av" style="background:var(--track);color:var(--mute)">${I('user','s')}</span><div><b>Гость</b><small>Войдите, чтобы получить подписку</small></div></div></div>`
+};
+document.querySelectorAll('nav[data-rail]').forEach(n=>{
+  const p=n.dataset.rail, it=(k,ico,l,c)=>`<span class="ri ${p===k?'on':''}">${I(ico)}${l}${c?`<span class="cnt">${c}</span>`:''}</span>`;
+  const guest=n.dataset.acc==='guest';
+  n.className='rail';
+  n.innerHTML=it('home','home','Главная')+it('subs','cards','Подписки',guest?'':'3')+it('status','pulse','Состояние')+it('settings','gear','Настройки')+'<span class="grow"></span>'+ACC[n.dataset.acc];
+});
+document.querySelectorAll('[data-search]').forEach(s=>{
+  const k=s.dataset.search==='mac'?'⌘F':'Ctrl F';
+  s.className='rh';
+  s.innerHTML=`<span class="search">${I('search','s')}Поиск страны или сервиса<span class="kbd">${k}</span></span><span class="tbi" title="Перемерить задержку">${I('gauge','s')}</span>`;
+});
+const MODES=[
+  ['auto','bolt','Автовыбор','подбирает подключение сам','46','g'],
+  ['speed','rocket','Макс. скорость','видео, игры, файлы','48','g'],
+  ['yt','tv','YouTube без рекламы','через Албанию','93','y'],
+  ['max','shield','Макс. доступность','резервные способы',null,'']
+];
+document.querySelectorAll('[data-modes]').forEach(m=>{
+  const sel=m.dataset.modes;
+  m.className='smart';
+  m.innerHTML=MODES.map(([k,ico,n,d,p,t])=>`<div class="${sel===k?'on':''}"><span class="l1">${I(ico,'s" style="color:var(--'+(sel===k?'accent':'mute')+')')}${p?`<span class="ms ${t}">${p}</span>`:'<span class="pill pro">Pro</span>'}</span><b>${n}</b><small>${d}</small></div>`).join('');
+});
+})();
+</script>
+</body>
+</html>

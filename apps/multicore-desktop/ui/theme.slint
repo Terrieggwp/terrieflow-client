@@ -1,50 +1,119 @@
-// TerrieFlow Depth & Glow: dark navy layers with restrained cyan illumination.
-// Keep these colors centralized: the desktop window and the tray share the same
-// visual hierarchy and must never drift into separate themes.
+import { Palette } from "std-widgets.slint";
+import "../assets/fonts/Onest-Variable.ttf";
+import "../assets/fonts/JetBrainsMono-Variable.ttf";
+
+// Desktop UI v2 design tokens. Palettes are copied from the approved HTML
+// references in docs/design/desktop-v2/references.
 export global Theme {
-    out property <color> void: #030914;
-    out property <color> canvas: #06101f;
-    out property <color> surface: #08182b;
-    out property <color> elevated: #0c2037;
-    out property <color> raised: #102a46;
-    out property <color> active-surface: #123c66;
-    out property <color> line: #1b3c59;
-    out property <color> line-soft: #15324c;
-    out property <color> line-accent: #159fff8c;
+    // "system" follows Slint/winit's live operating-system color scheme.
+    // Explicit modes update standard Fluent widgets as well as custom UI.
+    in-out property <string> preference: "system";
+    // With an unknown override, Fluent resolves its background from the live
+    // platform scheme. Reading that result also works after returning to System.
+    out property <bool> light: preference == "light" || (preference == "system"
+        && (Palette.color-scheme == ColorScheme.light
+            || (Palette.color-scheme == ColorScheme.unknown && Palette.background == #fafafa)));
 
-    out property <color> text-primary: #f3f7ff;
-    out property <color> text-secondary: #c8d7ea;
-    out property <color> text-muted: #8fa5c1;
+    callback apply(string);
+    apply(mode) => {
+        preference = mode == "light" || mode == "dark" ? mode : "system";
+        Palette.color-scheme = preference == "light" ? ColorScheme.light
+            : preference == "dark" ? ColorScheme.dark
+            : ColorScheme.unknown;
+    }
 
-    out property <color> accent-blue: #159fff;
-    out property <color> accent-blue-hover: #35d5ff;
-    out property <color> accent-blue-pressed: #0b7ed1;
-    out property <color> accent-cyan: #35d5ff;
-    out property <color> accent-teal: #17c9b4;
-    out property <color> accent-green: #18dfa1;
-    out property <color> warning: #f3c34a;
-    out property <color> high-latency: #fb923c;
-    out property <color> high-latency-soft: #fb923c14;
-    out property <color> high-latency-border: #fb923c80;
-    out property <color> error: #f0526a;
-    out property <color> focus: #6ce4ff;
+    // Approved HTML palette (names mirror its CSS variables).
+    out property <color> page-bg: light ? #eef2f7 : #070d17;
+    out property <color> panel: light ? #ffffff : #0c1624;
+    out property <color> line: light ? #dde5ee : #1b2b42;
+    out property <color> line-strong: light ? #c9d5e3 : #24395a;
+    out property <color> hairline: light ? #0d1a2b12 : #ffffff0f;
 
-    out property <string> font-family: "Segoe UI Variable Text";
+    out property <color> foreground: light ? #0d1a2b : #e6eef8;
+    out property <color> text-secondary: light ? #34465b : #c4d1e2;
+    out property <color> text-muted: light ? #55677c : #8fa1b8;
+    out property <color> text-dim: light ? #76879c : #66788f;
+
+    out property <color> accent: light ? #1a7fd1 : #2fa8ff;
+    out property <color> accent-background: light ? #e7f2fd : #0f2238;
+    out property <color> on-accent: light ? #ffffff : #04121f;
+    out property <color> mark-background: light ? #1a7fd133 : #2fa8ff40;
+
+    out property <color> success: light ? #0e8a5f : #2ed69a;
+    out property <color> success-background: light ? #dcf4ea : #0f3a2d;
+    out property <color> success-line: light ? #0e8a5f40 : #2ed69a33;
+    out property <color> warning: light ? #a8670a : #f0b54a;
+    out property <color> warning-background: light ? #fcefd6 : #3a2c10;
+    out property <color> warning-line: light ? #a8670a55 : #f0b54a44;
+    out property <color> error: light ? #c93030 : #ff6b6b;
+    out property <color> error-background: light ? #fde3e3 : #3a1717;
+    out property <color> error-line: light ? #c9303059 : #ff6b6b4d;
+    out property <color> developer: light ? #6e4fd0 : #b79cff;
+    out property <color> developer-background: light ? #ece6fc : #241b3a;
+
+    out property <color> window: light ? #f8fafc : #060b14;
+    out property <color> chrome: light ? #eef2f7 : #0a121e;
+    out property <color> window-border: light ? #cdd7e3 : #22324a;
+    out property <color> rail: light ? #f2f5f9 : #070e19;
+    out property <color> rail-selected: light ? #1a7fd114 : #2fa8ff14;
+    out property <color> control-surface: light ? #edf2f8 : #12223a;
+    out property <color> selected-surface: light ? #dbeafb : #16304f;
+    out property <color> row-selected: light ? #1a7fd10f : #2fa8ff12;
+    out property <color> hover: light ? #0d1a2b0b : #ffffff0f;
+    out property <color> input: light ? #f7f9fc : #060c16;
+    out property <color> connection: light ? #f7fafd : #0a1420;
+    out property <color> connection-on: light ? #f1faf6 : #0b1a1f;
+    out property <color> segmented-background: light ? #eef2f7 : #08111d;
+    out property <color> track: light ? #e3e9f1 : #1b2b42;
+    out property <color> bar: light ? #d3dce8 : #24344b;
+    out property <color> knob: light ? #ffffff : #8a9ab0;
+    out property <color> popup: light ? #ffffff : #0d1828;
+    out property <color> scrim: light ? #0d1a2b4d : #00000099;
+    out property <color> shadow: light ? #0d1a2b29 : #00000099;
+    out property <color> flag-edge: light ? #0d1a2b26 : #ffffff22;
+
+    // Compatibility aliases for pre-v2 screens. This lets stage 1 switch both
+    // themes without rewriting screen composition before its dedicated stage.
+    out property <color> void: page-bg;
+    out property <color> canvas: window;
+    out property <color> surface: panel;
+    out property <color> elevated: control-surface;
+    out property <color> raised: selected-surface;
+    out property <color> active-surface: selected-surface;
+    out property <color> line-soft: line;
+    out property <color> line-accent: accent.with-alpha(0.55);
+    out property <color> text-primary: foreground;
+    out property <color> accent-blue: accent;
+    out property <color> accent-blue-hover: light ? #0f70bd : #50b8ff;
+    out property <color> accent-blue-pressed: light ? #0d64aa : #1a8bd8;
+    out property <color> accent-cyan: light ? #1688d8 : #35d5ff;
+    out property <color> accent-teal: light ? #0e8a77 : #17c9b4;
+    out property <color> accent-green: success;
+    out property <color> high-latency: warning;
+    out property <color> high-latency-soft: warning-background;
+    out property <color> high-latency-border: warning-line;
+    out property <color> focus: accent;
+
+    // Locally bundled fonts shared by the production window and preview.
+    out property <string> font-family: "Onest";
+    out property <string> mono-font-family: "JetBrains Mono";
     out property <string> emoji-font-family: "Twemoji Mozilla";
-    out property <length> type-metadata-size: 13px;
-    out property <length> type-value-size: 16px;
-    out property <length> type-label-size: 15px;
-    out property <length> type-title-size: 22px;
+    out property <length> type-metadata-size: 12px;
+    out property <length> type-value-size: 13px;
+    out property <length> type-label-size: 13.5px;
+    out property <length> type-title-size: 24px;
     out property <int> weight-regular: 400;
     out property <int> weight-medium: 500;
     out property <int> weight-semibold: 600;
-    out property <int> weight-title: 650;
+    out property <int> weight-title: 700;
     out property <int> weight-bold: 700;
 
     out property <length> radius-small: 8px;
+    out property <length> radius-control: 10px;
     out property <length> radius-medium: 12px;
+    out property <length> radius-card: 14px;
     out property <length> radius-large: 16px;
-    out property <length> radius-panel: 18px;
+    out property <length> radius-panel: 14px;
 
     out property <length> space-1: 4px;
     out property <length> space-2: 8px;
@@ -53,6 +122,16 @@ export global Theme {
     out property <length> space-6: 24px;
     out property <length> space-8: 32px;
 
-    out property <length> interactive-min: 44px;
+    out property <length> interactive-min: 40px;
     out property <length> focus-width: 2px;
+    out property <color> hero-on: light ? #e3f6ee : #0e2628;
+    out property <color> hero-wait: light ? #fcf1dc : #262110;
+    out property <color> power-on-start: light ? #e0f6ec : #173f33;
+    out property <color> power-on-end: light ? #c8ecdb : #0d2620;
+    out property <color> power-off-start: light ? #f6f9fc : #152238;
+    out property <color> power-off-end: light ? #e9eff6 : #0c1626;
+    out property <color> power-wait-start: light ? #fdf3e0 : #2e2512;
+    out property <color> power-wait-end: light ? #f6e3bf : #1a160c;
+    out property <duration> motion-fast: 120ms;
+    out property <duration> motion-normal: 160ms;
 }

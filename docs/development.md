@@ -18,7 +18,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-package-windows-release.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows-installer-contract.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.1.17
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.0.0
 ```
 
 The normal CI still compiles and tests useful Linux code, but it does not create official Linux release artifacts. Windows x86 and ARM64 code is retained for future verification and is not part of the first beta.
@@ -37,8 +37,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows-rele
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1 `
   -PackagePath dist/release/terrieflow-windows-x64 `
   -OutputDirectory dist/release `
-  -AppVersion 1.1.17
+  -AppVersion 1.0.0
 ```
+
+Before installing anything, use the local release helper with inert x64 clients.
+The harness needs Python 3.10+ and the Windows .NET Framework compiler. It never
+launches the packaged desktop, contacts GitHub or changes the service.
+
+```powershell
+python scripts/test-windows-update-offline.py dist/release/terrieflow-windows-x64/runtime/multicore-updater.exe
+```
+
+Only run `smoke-test-windows-installed-update.ps1` on a disposable clean Windows
+machine. It installs and uninstalls software and changes registry entries.
 
 Do not distribute a bare Cargo executable. A valid package also contains the daemon, updater, core host, pinned cores, dashboard assets, notices, licenses, manifests, and checksums.
 
@@ -53,4 +64,4 @@ These names are intentionally retained for migration compatibility. Do not renam
 
 ## Releases
 
-`.github/workflows/release.yml` is manual-only. The default run builds and retains a candidate; publication additionally requires the `publish` input and approval in the `terrieflow-release` GitHub environment. See [release-process.md](release-process.md).
+`.github/workflows/release.yml` is manual-only. The default run builds and retains a candidate. Publication requires explicit owner approval, `publish=true` and the `terrieflow-release` environment. A timer alone releases the job automatically. Check the actual reviewer policy before dispatch. See [release-process.md](release-process.md).

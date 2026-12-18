@@ -387,9 +387,9 @@ pub(crate) fn parse_release_hint(body: &[u8]) -> Result<Version, HintError> {
 
 /// One update check. `release.txt` is only a hint: when it names a newer version than this
 /// build, the releases API supplies the release (asset, size, digest) exactly as before; an
-/// equal or older version answers without touching the API. Without a usable hint the API is
+/// equal or older version answers background checks without touching the API. Without a usable hint the API is
 /// asked at most every `API_FALLBACK_INTERVAL`, unless the user asked (`manual`). A release
-/// already offered (`known`) is not fetched again for the same version.
+/// already offered (`known`) is reused in background. Manual checks always query GitHub.
 pub(crate) fn check_latest(manual: bool, known: Option<Version>) -> CheckOutcome {
     let repository = match configured_repository() {
         Ok(Some(repository)) => repository,
@@ -405,7 +405,11 @@ pub(crate) fn check_latest(manual: bool, known: Option<Version>) -> CheckOutcome
             tr!("Версия клиента собрана неверно").into(),
         ));
     };
-    let hint = fetch_release_hint(&repository);
+    let hint = if manual {
+        Err(HintError::Missing)
+    } else {
+        fetch_release_hint(&repository)
+    };
     plan_check(
         &current,
         hint,
@@ -427,15 +431,21 @@ pub(crate) fn plan_check(
     fetch_release: impl FnOnce() -> Result<GitHubRelease, ApiError>,
 ) -> CheckOutcome {
     match hint {
-        Ok(latest) if latest <= *current => return CheckOutcome::State(UpdateState::Current),
-        Ok(latest) if known == Some(latest) => return CheckOutcome::Unchanged,
+        Ok(latest) if !manual && latest <= *current => {
+            return CheckOutcome::State(UpdateState::Current);
+        }
+        Ok(latest) if !manual && known == Some(latest) => return CheckOutcome::Unchanged,
         Ok(_) => {}
         Err(_) => {
             let last = *last_api_check.lock().expect("update clock lock");
             let due = last
                 .is_none_or(|last| now.saturating_duration_since(last) >= API_FALLBACK_INTERVAL);
             if !manual && !due {
-                return CheckOutcome::Unchanged;
+                return if known.is_some() {
+                    CheckOutcome::Unchanged
+                } else {
+                    CheckOutcome::State(UpdateState::Deferred)
+                };
             }
         }
     }
@@ -445,7 +455,11 @@ pub(crate) fn plan_check(
             ReleaseDecision::Current => UpdateState::Current,
             ReleaseDecision::UpdateAvailable => available_state(release),
         }),
-        Err(ApiError::RateLimited) => CheckOutcome::Unchanged,
+        Err(ApiError::RateLimited) if manual => CheckOutcome::State(UpdateState::Error(
+            tr!("GitHub временно ограничил запросы. Повторите позже").into(),
+        )),
+        Err(ApiError::RateLimited) if known.is_some() => CheckOutcome::Unchanged,
+        Err(ApiError::RateLimited) => CheckOutcome::State(UpdateState::Deferred),
         Err(ApiError::Failed(message)) => CheckOutcome::State(UpdateState::Error(message)),
     }
 }
@@ -454,7 +468,7 @@ fn update_client(timeout: Duration) -> Result<reqwest::blocking::Client, String>
     reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::limited(2))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| tr!("Не удалось создать защищённое соединение").to_owned())
 }
@@ -1093,6 +1107,94 @@ mod tests {
     }
 
     #[test]
+    fn public_channel_checks_the_tag_even_with_a_stale_hint_and_never_downgrades() {
+        use super::{ApiError, CheckOutcome, plan_check};
+        use std::{sync::Mutex, time::Instant};
+
+        let repo = multicore_release::Repository::parse("Terrieggwp/terrieflow-client").unwrap();
+        let asset = WindowsArch::CURRENT.bundle_asset_name();
+        let page = "https://github.com/Terrieggwp/terrieflow-client/releases";
+        let metadata = format!(
+            r#"{{
+            "tag_name":"v1.0.1","html_url":"{page}/tag/v1.0.1",
+            "draft":false,"prerelease":false,
+            "assets":[{{"name":"{asset}","size":3,
+                "digest":"sha256:{}","browser_download_url":"{page}/download/v1.0.1/{asset}"}}]
+        }}"#,
+            multicore_release::sha256_bytes(b"zip")
+        );
+        let parse = |s: &str| GitHubRelease::parse_for_repository(&repo, s.as_bytes());
+        let next = parse(&metadata).unwrap();
+        let first = parse(&metadata.replace("1.0.1", "1.0.0")).unwrap();
+        // The pre-launch hint sorts above both public versions. Only the API
+        // can authorize an offer, even on the first background check.
+        let background = |result| {
+            plan_check(
+                &version("1.0.0"),
+                super::parse_release_hint(b"1.1.15\n"),
+                None,
+                false,
+                &Mutex::new(None),
+                Instant::now(),
+                || result,
+            )
+        };
+        assert!(matches!(
+            background(Err(ApiError::Failed("HTTP 404".into()))),
+            CheckOutcome::State(UpdateState::Error(_))
+        ));
+        assert!(matches!(
+            background(Ok(first.clone())),
+            CheckOutcome::State(UpdateState::Current)
+        ));
+        let CheckOutcome::State(background_offer) = background(Ok(next.clone())) else {
+            panic!("missing API-confirmed update")
+        };
+        assert!(background_offer.presentation(true).available);
+        assert!(background_offer.presentation(true).status.contains("1.0.1"));
+        for bad in [
+            metadata.replace("false", "true"),
+            metadata.replace("download/v1.0.1", "download/v1.0.2"),
+            metadata.replace("/releases/", "/releases/../other/releases/"),
+            metadata.replace(asset, "other.zip"),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
+        let check = |current: &str, result| {
+            plan_check(
+                &version(current),
+                Ok(version("1.0.0")),
+                None,
+                true,
+                &Mutex::new(None),
+                Instant::now(),
+                || result,
+            )
+        };
+        let CheckOutcome::State(offer) = check("1.0.0", Ok(next)) else {
+            panic!("no offer")
+        };
+        assert!(offer.presentation(true).status.contains("1.0.1"));
+        assert!(offer.presentation(true).available);
+        for current in ["1.0.0", "1.1.17"] {
+            assert!(matches!(
+                check(current, Ok(first.clone())),
+                CheckOutcome::State(UpdateState::Current)
+            ));
+        }
+        for error in [
+            ApiError::RateLimited,
+            ApiError::Failed("HTTP 404".into()),
+            ApiError::Failed("offline".into()),
+        ] {
+            assert!(matches!(
+                check("1.0.0", Err(error)),
+                CheckOutcome::State(UpdateState::Error(_))
+            ));
+        }
+    }
+
+    #[test]
     fn release_hint_is_one_strict_bounded_version() {
         use super::{HintError, parse_release_hint};
         assert_eq!(parse_release_hint(b"1.1.4\n"), Ok(version("1.1.4")));
@@ -1213,7 +1315,10 @@ mod tests {
         for hours in 1..4 {
             let at = start + Duration::from_secs(hours * 3_600);
             let outcome = plan_check(&current, missing(), None, false, &clock, at, api);
-            assert!(matches!(outcome, CheckOutcome::Unchanged));
+            assert!(matches!(
+                outcome,
+                CheckOutcome::State(UpdateState::Deferred)
+            ));
         }
         assert_eq!(calls.get(), 1);
         // A user's own «Проверить» does not wait.
@@ -1253,7 +1358,10 @@ mod tests {
             Instant::now(),
             || Err(ApiError::RateLimited),
         );
-        assert!(matches!(outcome, CheckOutcome::Unchanged));
+        assert!(matches!(
+            outcome,
+            CheckOutcome::State(UpdateState::Deferred)
+        ));
         let outcome = plan_check(
             &current,
             Ok(version("0.2.0")),
@@ -1638,6 +1746,21 @@ mod tests {
             seen.windows(2)
                 .all(|pair| pair[0].received < pair[1].received)
         );
+
+        let digest = multicore_release::sha256_bytes(&body);
+        multicore_release::verify_archive_file(&destination, body.len() as u64, &digest).unwrap();
+        std::fs::write(&destination, vec![0; body.len()]).unwrap();
+        assert!(
+            multicore_release::verify_archive_file(&destination, body.len() as u64, &digest)
+                .is_err()
+        );
+
+        // The declared size is correct but the peer closes before sending the last byte.
+        let (url, server) = serve(body.len() + 1);
+        assert!(
+            super::download_to(&client, &url, body.len() as u64 + 1, &destination, |_| {}).is_err()
+        );
+        server.join().unwrap();
 
         // The server claims another size than the release: nothing is trusted.
         let (url, server) = serve(body.len() + 1);

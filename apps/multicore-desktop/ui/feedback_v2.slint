@@ -1,0 +1,133 @@
+import { Theme } from "theme.slint";
+import { OverlayScroll, V2Button } from "components.slint";
+
+export component NoticeSurface inherits Rectangle {
+    in property <string> tone: "info";
+    in property <bool> floating: false;
+    background: root.floating ? Theme.popup
+        : root.tone == "danger" ? Theme.error-background.with-alpha(0.24) : Theme.panel;
+    border-color: root.tone == "danger" ? Theme.error-line : root.tone == "warning" ? Theme.warning-line
+        : root.tone == "success" ? Theme.success-line : root.floating ? Theme.line-strong : Theme.line;
+    border-width: 1px;
+    border-radius: Theme.radius-medium;
+    drop-shadow-blur: root.floating ? 24px : 0px;
+    drop-shadow-offset-y: root.floating ? 8px : 0px;
+    drop-shadow-color: Theme.shadow;
+}
+
+export component DialogSurface inherits Rectangle {
+    background: Theme.popup;
+    border-color: Theme.line-strong;
+    border-width: 1px;
+    border-radius: Theme.radius-large;
+    drop-shadow-blur: 36px;
+    drop-shadow-offset-y: 14px;
+    drop-shadow-color: Theme.shadow;
+}
+
+export component NoticeIcon inherits Rectangle {
+    in property <image> icon;
+    in property <string> tone: "info";
+    in property <length> size: 26px;
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-small;
+    background: root.tone == "danger" ? Theme.error-background : root.tone == "warning" ? Theme.warning-background
+        : root.tone == "success" ? Theme.success-background : Theme.accent-background;
+    Image {
+        width: 15px;
+        height: 15px;
+        source: root.icon;
+        colorize: root.tone == "danger" ? Theme.error : root.tone == "warning" ? Theme.warning
+            : root.tone == "success" ? Theme.success : Theme.accent;
+        accessible-role: none;
+    }
+}
+
+export component ConfirmationDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <string> detail;
+    in property <string> confirm-label;
+    in property <image> icon;
+    in property <bool> confirm-enabled: true;
+    in property <bool> reduced-motion: false;
+    in property <int> focus-epoch;
+    callback cancelled();
+    callback confirmed();
+
+    background: Theme.scrim;
+    TouchArea {}
+    DialogSurface {
+        width: Math.min(380px, parent.width - 32px);
+        height: Math.min(content.preferred-height, parent.height - 32px);
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        focus := FocusScope {
+            focus-on-tab-navigation: false;
+            init => { cancel.focus-button(); }
+            capture-key-pressed(event) => {
+                if (event.repeat) { return accept; }
+                if (event.text == Key.Tab || event.text == Key.Backtab) {
+                    if (cancel.button-has-focus && root.confirm-enabled) { accept-button.focus-button(); }
+                    else { cancel.focus-button(); }
+                    return accept;
+                }
+                if (event.text == Key.Escape) { root.cancelled(); return accept; }
+                return reject;
+            }
+            content := VerticalLayout {
+                padding: 18px;
+                spacing: 11px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    NoticeIcon { size: 36px; icon: root.icon; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.title;
+                        font-size: 17px;
+                        font-weight: Theme.weight-semibold;
+                        color: Theme.foreground;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                body-scroll := OverlayScroll {
+                    min-height: 34px;
+                    preferred-height: Math.min(200px, copy.preferred-height);
+                    reduced-motion: root.reduced-motion;
+                    copy := VerticalLayout {
+                        width: body-scroll.visible-width;
+                        alignment: start;
+                        spacing: 7px;
+                        Text { text: root.description; font-size: 12.5px; color: Theme.text-muted; wrap: word-wrap; }
+                        if root.detail != "": Text {
+                            text: root.detail;
+                            font-family: Theme.mono-font-family;
+                            font-size: 12px;
+                            color: Theme.foreground;
+                            wrap: char-wrap;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    cancel := V2Button {
+                        label: @tr("Отмена");
+                        focus-epoch: root.focus-epoch;
+                        reduced-motion: root.reduced-motion;
+                        activated => { root.cancelled(); }
+                    }
+                    accept-button := V2Button {
+                        label: root.confirm-label;
+                        tone: "primary";
+                        enabled: root.confirm-enabled;
+                        reduced-motion: root.reduced-motion;
+                        activated => { root.confirmed(); }
+                    }
+                }
+            }
+        }
+    }
+}

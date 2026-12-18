@@ -53,7 +53,7 @@ platform's `packaging/*/versions.json`) and hand it to `skia-bindings` through
   whose SHA-256 differs from the pin. The Skia build is not bit-reproducible: building
   the archive again means reviewing and updating `build.skiaBinaries.sha256`; a release
   runner must reuse the immutable archive that corresponds to the pin rather than expect
-  a rebuild to reproduce it. The reviewed Windows x64 archive for 1.1.17 has SHA-256
+  a rebuild to reproduce it. The reviewed Windows x64 archive reused for 1.0.0 has SHA-256
   `dfae17eb3e66eb7d242b557efff3599bcc12715da492f5e4772bb0b12b24087f`.
 
   That x64 pin replaced the earlier unavailable artifact after a controlled rebuild on

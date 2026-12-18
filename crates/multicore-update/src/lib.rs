@@ -292,11 +292,18 @@ impl GitHubRelease {
         asset_name: impl FnOnce(&Version) -> String,
     ) -> Result<Self, UpdateError> {
         let raw: RawRelease = serde_json::from_slice(body)?;
+        if raw.draft || raw.prerelease {
+            return Err(UpdateError::InvalidRelease(
+                "not a published stable release",
+            ));
+        }
         let version = Version::parse(&raw.tag_name)?;
         let asset_name = asset_name(&version);
-        if !raw.html_url.starts_with("https://github.com/") {
-            return Err(UpdateError::InvalidRelease("unexpected release page URL"));
-        }
+        let origin = raw
+            .html_url
+            .strip_suffix(&format!("/releases/tag/{}", raw.tag_name))
+            .filter(|origin| origin.starts_with("https://github.com/"))
+            .ok_or(UpdateError::InvalidRelease("unexpected release page URL"))?;
         let mut matching = raw
             .assets
             .into_iter()
@@ -310,12 +317,8 @@ impl GitHubRelease {
         if raw_asset.size == 0 || raw_asset.size > MAX_ARCHIVE_BYTES {
             return Err(UpdateError::InvalidRelease("release asset size is invalid"));
         }
-        if !raw_asset
-            .browser_download_url
-            .starts_with("https://github.com/")
-            || !raw_asset
-                .browser_download_url
-                .ends_with(&format!("/{asset_name}"))
+        if raw_asset.browser_download_url
+            != format!("{origin}/releases/download/{}/{asset_name}", raw.tag_name)
         {
             return Err(UpdateError::InvalidRelease("unexpected asset URL"));
         }
@@ -365,17 +368,14 @@ impl GitHubRelease {
 
     fn pinned_to(repository: &Repository, release: Self) -> Result<Self, UpdateError> {
         let base = format!(
-            "https://github.com/{}/{}/releases/",
+            "https://github.com/{}/{}/releases/tag/",
             repository.owner(),
             repository.name()
         )
         .to_ascii_lowercase();
+        // parse_named already bound the download URL to this exact origin and tag.
         if !release.page_url.to_ascii_lowercase().starts_with(&base)
-            || !release
-                .asset
-                .download_url
-                .to_ascii_lowercase()
-                .starts_with(&base)
+            || release.page_url[base.len()..].contains('/')
         {
             return Err(UpdateError::InvalidRelease(
                 "release URLs do not match the pinned repository",
@@ -407,6 +407,10 @@ impl GitHubRelease {
 
 #[derive(Deserialize)]
 struct RawRelease {
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     tag_name: String,
     html_url: String,
     assets: Vec<RawAsset>,

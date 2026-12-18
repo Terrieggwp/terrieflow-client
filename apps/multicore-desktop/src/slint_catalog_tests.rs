@@ -130,7 +130,14 @@ fn scan() -> Scan {
                 || after.starts_with("==")
                 || after.starts_with("!=")
                 || before.ends_with("filter-events(")
-                || before.ends_with("event-filter:");
+                || before.ends_with("event-filter:")
+                || (name == "app.slint"
+                    && before.ends_with("{ code:")
+                    && after.starts_with(", label: @tr(")
+                    && matches!(
+                        literal.value.as_str(),
+                        "Все" | "Система" | "Ошибки" | "Ядра"
+                    ));
             if !state_value {
                 let context_start = before.len().saturating_sub(60);
                 let context = before

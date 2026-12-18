@@ -71,7 +71,7 @@ mod tests {
         let helper = main
             .split("fn hide_window_to_tray(")
             .nth(1)
-            .and_then(|source| source.split("fn apply_tray_popup_model").next())
+            .and_then(|source| source.split("fn sync_tray_live_state").next())
             .expect("tray hide helper");
         let native = helper
             .split("#[cfg(not(target_os = \"linux\"))]")

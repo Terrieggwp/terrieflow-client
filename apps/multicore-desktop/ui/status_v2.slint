@@ -1,0 +1,121 @@
+import { Theme } from "theme.slint";
+import { V2Surface } from "components.slint";
+
+export component StatusDot inherits Rectangle {
+    in property <string> tone;
+    width: 7px;
+    height: 7px;
+    border-radius: 3.5px;
+    background: root.tone == "success" ? Theme.success : root.tone == "warning" ? Theme.warning
+        : root.tone == "danger" ? Theme.error : root.tone == "accent" ? Theme.accent : Theme.text-dim;
+}
+
+export component RuntimeCard inherits V2Surface {
+    in property <string> label;
+    in property <string> component-name;
+    in property <string> value;
+    in property <string> tone;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    height: body.preferred-height;
+    border-radius: Theme.radius-medium;
+    accessible-role: text;
+    accessible-label: root.label + " · " + root.component-name + " · " + root.value;
+    body := VerticalLayout {
+        padding: 10px;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.label;
+                font-weight: Theme.weight-medium;
+                font-size: Theme.type-label-size;
+                color: Theme.foreground;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            VerticalLayout { alignment: center; StatusDot { tone: root.tone; } }
+            Text {
+                text: root.value;
+                color: root.tone == "success" ? Theme.success : root.tone == "warning" ? Theme.warning
+                    : root.tone == "danger" ? Theme.error : root.tone == "accent" ? Theme.accent : Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        Text { text: root.component-name; font-family: Theme.mono-font-family; font-size: 12px; color: Theme.text-muted; accessible-role: none; }
+    }
+}
+
+export component EventRow inherits Rectangle {
+    in property <string> timestamp;
+    in property <string> date;
+    in property <string> source-name;
+    in property <string> level;
+    in property <string> message;
+    in property <bool> separator;
+    height: Math.max(32px, body.preferred-height);
+    background: hover.has-hover ? Theme.hover : transparent;
+    accessible-role: text;
+    accessible-label: root.level + " · " + root.source-name + " · "
+        + (root.date == "" ? "" : root.date + " ") + root.timestamp + " · " + root.message;
+    hover := TouchArea {}
+    body := HorizontalLayout {
+        padding: 7px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout {
+            width: 65px;
+            alignment: start;
+            Text {
+                text: root.timestamp;
+                color: Theme.text-muted;
+                font-family: Theme.mono-font-family;
+                font-size: 12px;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if root.date != "": Text {
+                text: root.date;
+                color: Theme.text-muted;
+                font-family: Theme.mono-font-family;
+                font-size: 10px;
+                accessible-role: none;
+            }
+        }
+        Rectangle {
+            width: 42px;
+            height: 17px;
+            border-radius: 4px;
+            background: root.level == "error" ? Theme.error-background
+                : root.level == "warning" ? Theme.warning-background : Theme.accent-background;
+            Text {
+                text: root.level == "error" ? "ERR" : root.level == "warning" ? "WARN" : root.level == "info" ? "INFO" : "—";
+                color: root.level == "error" ? Theme.error : root.level == "warning" ? Theme.warning : Theme.accent;
+                font-family: Theme.mono-font-family;
+                font-weight: Theme.weight-bold;
+                font-size: 10.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        Text {
+            min-width: 0px;
+            horizontal-stretch: 1;
+            text: root.message;
+            color: Theme.text-secondary;
+            font-family: Theme.mono-font-family;
+            font-size: 12px;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+    if root.separator: Rectangle { y: parent.height - 1px; height: 1px; background: Theme.hairline; }
+}

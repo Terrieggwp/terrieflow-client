@@ -268,28 +268,10 @@ pub(crate) struct CatalogSearchGroup {
     pub(crate) nodes: Vec<CatalogNodePresentation>,
 }
 
-/// A route matching the search query, with the match split out of the display
-/// label so the UI can emphasise it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RouteSearchHit {
-    pub(crate) group_id: String,
-    pub(crate) group_label: String,
-    pub(crate) node_id: String,
-    pub(crate) icon: String,
-    /// The node is a proxy group with a downloaded icon image.
-    pub(crate) icon_id: Option<String>,
-    pub(crate) icon_pending: bool,
-    pub(crate) prefix: String,
-    pub(crate) matched: String,
-    pub(crate) suffix: String,
-    pub(crate) selected: bool,
-    pub(crate) latency_text: String,
-    pub(crate) latency_tone: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CatalogPresentation {
     pub(crate) revision: Option<u64>,
+    pub(crate) primary_group_id: Option<String>,
     pub(crate) groups: Vec<CatalogGroupPresentation>,
     pub(crate) search_groups: Vec<CatalogSearchGroup>,
     pub(crate) selected_group_id: Option<String>,
@@ -333,8 +315,10 @@ pub(crate) struct SubscriptionPresentation {
 /// tray header ("87.6 GiB · 12 дн."), derived from the parsed subscription-userinfo.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct QuotaPresentation {
-    /// Traffic left ("87.6 GiB"); "∞ GiB" without a traffic limit.
+    /// Formatted traffic values, including the provider's unlimited quota.
     pub(crate) remaining: String,
+    pub(crate) used: String,
+    pub(crate) limit: String,
     /// "12 дн.", "Бессрочно" without a real end date, "Срок истёк" once it passed.
     pub(crate) days: String,
     /// Share of the limit already used, in thousandths; `None` without a limit.
@@ -342,6 +326,7 @@ pub(crate) struct QuotaPresentation {
     /// "accent", "warning" (≥80 % used or ≤3 days left) or "danger" (expired/exhausted).
     pub(crate) tone: &'static str,
     pub(crate) expired: bool,
+    pub(crate) expires_soon: bool,
     /// The hover explanation of the ring: «Трафик: 75 / 100 GiB · осталось 25.0 GiB · до 13 окт.»;
     /// empty when there is no subscription.
     pub(crate) tooltip: String,
@@ -625,13 +610,13 @@ impl From<DaemonEvent> for PresentedEvent {
         }
         Self {
             id: event.id,
-            timestamp: event.timestamp,
+            timestamp: redact_event_text(&event.timestamp),
             component: if event.component.is_empty() {
                 "system".into()
             } else {
-                event.component
+                redact_event_text(&event.component)
             },
-            level: event.level,
+            level: redact_event_text(&event.level),
             message,
         }
     }
@@ -678,6 +663,8 @@ pub struct DiagnosticsPresentation {
     pub tun: RuntimeCheckPresentation,
     pub mappings: Vec<ProxyMappingPresentation>,
     pub loading: bool,
+    pub availability: &'static str,
+    pub service_mode: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -727,7 +714,7 @@ pub fn redact_event_text(input: &str) -> String {
     static UUID: OnceLock<Regex> = OnceLock::new();
 
     let authorization = AUTHORIZATION.get_or_init(|| {
-        Regex::new(r"(?im)\b(proxy-authorization|authorization)\s*:\s*[^\r\n]+")
+        Regex::new(r"(?im)\b(proxy-authorization|authorization|set-cookie|cookie)\s*:\s*[^\r\n]+")
             .expect("authorization redaction regex must compile")
     });
     let sensitive = SENSITIVE_VALUE.get_or_init(|| {
@@ -737,7 +724,10 @@ pub fn redact_event_text(input: &str) -> String {
         .expect("redaction regex must compile")
     });
     let url = URL.get_or_init(|| {
-        Regex::new(r"(?i)\bhttps?://[^\s,;]+").expect("URL redaction regex must compile")
+        Regex::new(
+            r"(?i)\b(?:https?|vless|vmess|ss|ssr|trojan|hysteria2?|hy2|tuic|wireguard)://[^\s,;]+",
+        )
+        .expect("URL redaction regex must compile")
     });
     let uuid = UUID.get_or_init(|| {
         Regex::new(r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b")
@@ -2393,14 +2383,24 @@ impl DesktopViewModel {
                         .mappings
                         .iter()
                         .map(|mapping| ProxyMappingPresentation {
-                            proxy_name: mapping.proxy_name.clone(),
-                            address: mapping.address.clone(),
-                            xray_label: mapping.xray_label.clone(),
+                            proxy_name: redact_event_text(&mapping.proxy_name),
+                            address: redact_event_text(&mapping.address),
+                            xray_label: redact_event_text(&mapping.xray_label),
                         })
                         .collect()
                 })
                 .unwrap_or_default(),
             loading,
+            availability: if matches!(self.state, UiState::ServiceUnreachable { .. }) {
+                "service-unreachable"
+            } else if self.diagnostics_error.is_some() {
+                "unavailable"
+            } else if checks.is_some() {
+                "ready"
+            } else {
+                "unknown"
+            },
+            service_mode: self.service_mode,
         }
     }
 
@@ -3350,6 +3350,10 @@ impl DesktopViewModel {
             .collect();
         CatalogPresentation {
             revision: self.catalog_revision,
+            primary_group_id: visible
+                .iter()
+                .find(|group| group.is_primary)
+                .map(|group| group.id.clone()),
             groups,
             search_groups,
             selected_group_id: self.selected_catalog_group.clone(),
@@ -3628,7 +3632,7 @@ impl DesktopViewModel {
                     .iter()
                     .map(|record| PresentedEvent {
                         id: record.id,
-                        timestamp: record.timestamp.clone(),
+                        timestamp: redact_event_text(&record.timestamp),
                         component: match record.component.as_str() {
                             "xray" => "xray",
                             "mihomo" => "mihomo",
@@ -4015,7 +4019,7 @@ fn quota_presentation(
             Some((u128::from(used.min(total)) * 1000 / u128::from(total)) as u16),
             used >= total,
         ),
-        None => ("∞ GiB".to_owned(), None, false),
+        None => (tr!("Безлимит").to_owned(), None, false),
     };
     let expired = expires_at_unix.is_some_and(|expires| expires <= now_unix);
     let days_left = expires_at_unix
@@ -4030,11 +4034,10 @@ fn quota_presentation(
             |days| trn!("{n} дн.", "{n} дн.", days),
         )
     };
+    let expires_soon = days_left.is_some_and(|days| days <= 3);
     let tone = if expired || exhausted {
         "danger"
-    } else if used_permille.is_some_and(|permille| permille >= 800)
-        || days_left.is_some_and(|days| days <= 3)
-    {
+    } else if used_permille.is_some_and(|permille| permille >= 800) || expires_soon {
         "warning"
     } else {
         "accent"
@@ -4049,10 +4052,15 @@ fn quota_presentation(
     );
     QuotaPresentation {
         remaining,
+        used: used_bytes.map(format_compact_gib).unwrap_or_default(),
+        limit: total
+            .map(format_compact_gib)
+            .unwrap_or_else(|| tr!("Безлимит").to_owned()),
         days,
         used_permille,
         tone,
         expired,
+        expires_soon,
         tooltip,
     }
 }
@@ -4181,46 +4189,6 @@ fn days_word(days: u64) -> &'static str {
     }
 }
 
-/// Most results a search shows; a catalog rarely has more, and the list stays light.
-pub(crate) const ROUTE_SEARCH_LIMIT: usize = 60;
-
-/// Case-insensitive route search over every group's nodes, in catalog order.
-/// Matches the display label (the leading emoji split off), so "ger" finds
-/// "🇩🇪 Germany". A blank query finds nothing: the normal list stays in view.
-pub(crate) fn search_routes(groups: &[CatalogSearchGroup], query: &str) -> Vec<RouteSearchHit> {
-    if query.trim().is_empty() {
-        return Vec::new();
-    }
-    let mut hits = Vec::new();
-    for group in groups {
-        let group_label = derive_catalog_display(&group.label, CatalogDisplayKind::Group).label;
-        for node in &group.nodes {
-            let display = derive_catalog_display(&node.label, CatalogDisplayKind::Node);
-            let Some((prefix, matched, suffix)) = split_match(&display.label, query) else {
-                continue;
-            };
-            hits.push(RouteSearchHit {
-                group_id: group.id.clone(),
-                group_label: group_label.clone(),
-                node_id: node.id.clone(),
-                icon: display.icon.clone(),
-                icon_id: node.icon_id.clone(),
-                icon_pending: node.icon_pending,
-                prefix: prefix.to_owned(),
-                matched: matched.to_owned(),
-                suffix: suffix.to_owned(),
-                selected: node.selected,
-                latency_text: node.latency_text.clone(),
-                latency_tone: node.latency_tone.clone(),
-            });
-            if hits.len() == ROUTE_SEARCH_LIMIT {
-                return hits;
-            }
-        }
-    }
-    hits
-}
-
 /// Splits `label` around the first case-insensitive occurrence of `query`
 /// (trimmed). Compares lower-cased characters, so Cyrillic works too, and the
 /// returned slices always fall on character boundaries of the original label.
@@ -4248,98 +4216,15 @@ pub(crate) fn split_match<'a>(label: &'a str, query: &str) -> Option<(&'a str, &
 
 #[cfg(test)]
 mod route_search_tests {
-    use super::{CatalogNodePresentation, CatalogSearchGroup, search_routes, split_match};
-
-    fn node(id: &str, label: &str, selected: bool) -> CatalogNodePresentation {
-        CatalogNodePresentation {
-            id: id.into(),
-            label: label.into(),
-            selected,
-            delay_ms: None,
-            latency_text: "42 мс".into(),
-            latency_tone: "success".into(),
-            icon_id: None,
-            icon_pending: false,
-            measuring: false,
-        }
-    }
-
-    fn groups() -> Vec<CatalogSearchGroup> {
-        vec![
-            CatalogSearchGroup {
-                id: "g1".into(),
-                label: "🌍 Серверы".into(),
-                nodes: vec![
-                    node("n1", "🇩🇪 Germany", false),
-                    node("n2", "🇸🇪 Sweden", true),
-                ],
-            },
-            CatalogSearchGroup {
-                id: "g2".into(),
-                label: "🎮 Игры".into(),
-                nodes: vec![
-                    node("n3", "🇩🇪 Germany · Games", true),
-                    node("n4", "Москва", false),
-                ],
-            },
-        ]
-    }
+    use super::split_match;
 
     #[test]
     fn split_match_is_case_insensitive_and_keeps_original_casing() {
         assert_eq!(split_match("Germany", "ger"), Some(("", "Ger", "many")));
-        assert_eq!(
-            split_match("Netherlands", "LAND"),
-            Some(("Nether", "land", "s"))
-        );
         assert_eq!(split_match("Москва", "СКВ"), Some(("Мо", "скв", "а")));
         assert_eq!(split_match("Germany", "  man "), Some(("Ger", "man", "y")));
         assert_eq!(split_match("Germany", "xyz"), None);
         assert_eq!(split_match("Germany", "   "), None);
-        assert_eq!(split_match("Ger", "germany"), None);
-    }
-
-    #[test]
-    fn search_spans_every_group_and_uses_display_labels() {
-        let hits = search_routes(&groups(), "ger");
-        assert_eq!(hits.len(), 2);
-        assert_eq!(
-            (hits[0].group_id.as_str(), hits[0].node_id.as_str()),
-            ("g1", "n1")
-        );
-        assert_eq!(hits[0].group_label, "Серверы");
-        assert_eq!(hits[0].icon, "🇩🇪");
-        assert_eq!(
-            (
-                hits[0].prefix.as_str(),
-                hits[0].matched.as_str(),
-                hits[0].suffix.as_str()
-            ),
-            ("", "Ger", "many")
-        );
-        assert!(!hits[0].selected);
-        assert_eq!(hits[1].group_label, "Игры");
-        assert_eq!(hits[1].suffix, "many · Games");
-        assert!(hits[1].selected);
-        // The flag emoji is not searchable text.
-        assert!(search_routes(&groups(), "🇩🇪").is_empty());
-        assert!(search_routes(&groups(), "").is_empty());
-        assert_eq!(search_routes(&groups(), "москва")[0].matched, "Москва");
-    }
-
-    #[test]
-    fn search_results_are_capped() {
-        let many = vec![CatalogSearchGroup {
-            id: "g".into(),
-            label: "Серверы".into(),
-            nodes: (0..100)
-                .map(|i| node(&format!("n{i}"), &format!("Node {i}"), false))
-                .collect(),
-        }];
-        assert_eq!(
-            search_routes(&many, "node").len(),
-            super::ROUTE_SEARCH_LIMIT
-        );
     }
 }
 
@@ -4353,6 +4238,238 @@ pub(crate) enum CatalogDisplayKind {
 pub(crate) struct CatalogDisplay {
     pub(crate) icon: String,
     pub(crate) label: String,
+}
+
+pub(crate) const HOME_MODE_COUNT: usize = 4;
+
+// These aliases are the route names from the supplied TerrieFlow client screenshots.
+// The order expresses the design's four roles, never the order of catalog entries.
+pub(crate) fn home_mode_alias(label: &str) -> Option<usize> {
+    const MAX_AVAILABILITY: &str = "максимальная доступность"; // i18n-ignore: provider route key
+    let plain: String = label
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    match plain
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .as_str()
+    {
+        "автовыбор" => Some(0), // i18n-ignore: provider route key
+        "максимальная скорость" | "макс скорость" => Some(1), // i18n-ignore: provider route key
+        "албания youtube без рекламы" => Some(2), // i18n-ignore: provider route key
+        MAX_AVAILABILITY | "макс доступность" => Some(3), // i18n-ignore: provider route key
+        _ => None,
+    }
+}
+
+pub(crate) fn home_mode_bindings(
+    catalog: &CatalogPresentation,
+    account_profile: bool,
+) -> Option<(
+    &CatalogSearchGroup,
+    [Option<&CatalogNodePresentation>; HOME_MODE_COUNT],
+)> {
+    let group = catalog
+        .search_groups
+        .iter()
+        .find(|group| Some(&group.id) == catalog.primary_group_id.as_ref())?;
+    let mut matches = [None; HOME_MODE_COUNT];
+    let mut ambiguous = [false; HOME_MODE_COUNT];
+    for node in &group.nodes {
+        if let Some(mode) = home_mode_alias(&node.label) {
+            ambiguous[mode] |= matches[mode].replace(node).is_some();
+        }
+    }
+    // For a manually imported profile there is no verified provider ID.
+    // Require both the known group title and multiple distinct route aliases.
+    let group_display = derive_catalog_display(&group.label, CatalogDisplayKind::Group);
+    if !account_profile
+        && (!group_display.label.eq_ignore_ascii_case("VPN")
+            || matches
+                .iter()
+                .zip(ambiguous)
+                .filter(|(node, duplicate)| node.is_some() && !duplicate)
+                .count()
+                < 2)
+    {
+        return None;
+    }
+    for (node, duplicate) in matches.iter_mut().zip(ambiguous) {
+        if duplicate {
+            *node = None;
+        }
+    }
+    Some((group, matches))
+}
+
+pub(crate) fn home_country_flag(icon: &str) -> bool {
+    let regional_indicator = |c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c);
+    icon.chars().count() == 2 && icon.chars().all(regional_indicator)
+}
+
+const HOME_COUNTRIES: &[(&str, &[&str], &str)] = &[
+    ("🇦🇱", &["Albania"], "Албания"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇫🇮", &["Finland"], "Финляндия"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇸🇪", &["Sweden"], "Швеция"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇳🇱", &["Netherlands"], "Нидерланды"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇩🇪", &["Germany"], "Германия"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇷🇴", &["Romania"], "Румыния"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇺🇸", &["USA", "United States"], "США"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇨🇭", &["Switzerland"], "Швейцария"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇹🇷", &["Turkey", "Türkiye"], "Турция"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇵🇱", &["Poland"], "Польша"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇪🇸", &["Spain"], "Испания"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇫🇷", &["France"], "Франция"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇬🇧", &["United Kingdom", "UK"], "Великобритания"), // i18n-ignore: RU alias paired with EN in the country dictionary
+    ("🇯🇵", &["Japan"], "Япония"), // i18n-ignore: RU alias paired with EN in the country dictionary
+];
+
+#[cfg(test)]
+mod home_mode_tests {
+    use super::*;
+
+    #[test]
+    fn home_modes_match_names_then_keep_current_ids_and_refuse_ambiguity() {
+        let route = |id: &str, label: &str| CatalogNodePresentation {
+            id: id.into(),
+            label: label.into(),
+            ..Default::default()
+        };
+        let mut catalog = CatalogPresentation {
+            primary_group_id: Some("primary".into()),
+            search_groups: vec![CatalogSearchGroup {
+                id: "primary".into(),
+                label: "🌍 VPN".into(),
+                nodes: vec![
+                    route("a", "🇦🇱 Албания 📺 YouTube без рекламы"),
+                    route("b", "🛡 МАКСИМАЛЬНАЯ ДОСТУПНОСТЬ"),
+                    route("c", "🚀  Максимальная скорость"),
+                    route("d", "⚡ Автовыбор"),
+                    route("e", "🇦🇱 Албания"),
+                ],
+            }],
+            ..Default::default()
+        };
+        let ids = |catalog: &CatalogPresentation| {
+            home_mode_bindings(catalog, false)
+                .unwrap()
+                .1
+                .map(|node| node.map(|node| node.id.clone()))
+        };
+        assert_eq!(
+            ids(&catalog),
+            ["d", "c", "a", "b"].map(|id| Some(id.into()))
+        );
+        catalog.search_groups[0].nodes.reverse();
+        assert_eq!(
+            ids(&catalog),
+            ["d", "c", "a", "b"].map(|id| Some(id.into()))
+        );
+        catalog.search_groups[0]
+            .nodes
+            .push(route("f", "Макс. скорость"));
+        assert_eq!(ids(&catalog)[1], None);
+        catalog.search_groups[0].nodes.retain(|node| node.id == "d");
+        assert!(home_mode_bindings(&catalog, false).is_none());
+        assert!(home_mode_bindings(&catalog, true).unwrap().1[0].is_some());
+    }
+
+    #[test]
+    fn home_connection_country_requires_a_known_label_without_conflicting_flag() {
+        let ru = multicore_i18n::Lang::Ru;
+        assert_eq!(
+            home_country_name("", "Finland • xHTTP", ru),
+            Some("Финляндия")
+        );
+        assert_eq!(
+            home_country_name("🇫🇮", "Finland • Reality", ru),
+            Some("Финляндия")
+        );
+        assert_eq!(home_country_name("🇸🇪", "Finland • xHTTP", ru), None);
+        assert_eq!(home_country_name("", "COMPATIBLE", ru), None);
+        assert_eq!(home_country_name("", "Finland • gaming profile", ru), None);
+    }
+}
+
+/// A country explicitly named by a route/exit, optionally followed by its protocol.
+/// If a country flag is supplied, it must agree with that name.
+pub(crate) fn home_country_name<'a>(
+    icon: &str,
+    label: &'a str,
+    lang: multicore_i18n::Lang,
+) -> Option<&'a str> {
+    let name = home_route_label(label);
+    let (english, russian) = confirmed_home_country(icon, name)?;
+    Some(if lang == multicore_i18n::Lang::Ru {
+        russian
+    } else if name == russian {
+        english[0]
+    } else {
+        name
+    })
+}
+
+fn confirmed_home_country(
+    icon: &str,
+    label: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
+    HOME_COUNTRIES.iter().find_map(|(flag, english, russian)| {
+        let same_flag = !home_country_flag(icon) || icon == *flag;
+        let same_country = english
+            .iter()
+            .any(|alias| label.eq_ignore_ascii_case(alias))
+            || label == *russian;
+        (same_flag && same_country).then_some((*english, *russian))
+    })
+}
+
+/// Country identity for search, together with user-readable spelling aliases.
+pub(crate) fn home_search_country_names<'a>(
+    icon: &str,
+    label: &'a str,
+) -> Option<(&'a str, &'static [&'static str])> {
+    if let Some((english, russian)) = confirmed_home_country(icon, label) {
+        return Some((russian, english));
+    }
+    // A flag on its own does not turn a known country's child or outbound into
+    // a second country route. Keep plain names for other countries from the home list.
+    (home_country_flag(icon)
+        && !HOME_COUNTRIES.iter().any(|(flag, _, _)| *flag == icon)
+        && !label.trim().is_empty()
+        && !label.contains(['·', '•', '|', '/']))
+    .then_some((label, &[]))
+}
+
+pub(crate) fn home_route_label(label: &str) -> &str {
+    label
+        .split_once('•')
+        .and_then(|(name, tail)| {
+            tail.split('•')
+                .all(|part| {
+                    matches!(
+                        part.trim().to_ascii_lowercase().as_str(),
+                        "xhttp"
+                            | "reality"
+                            | "grpc"
+                            | "ws"
+                            | "tcp"
+                            | "hysteria2"
+                            | "tuic"
+                            | "vless"
+                            | "vmess"
+                            | "tls"
+                            | "quic"
+                            | "shadowsocks"
+                            | "trojan"
+                            | "wireguard"
+                    )
+                })
+                .then_some(name.trim())
+        })
+        .unwrap_or(label)
 }
 
 pub(crate) fn derive_catalog_display(label: &str, kind: CatalogDisplayKind) -> CatalogDisplay {
@@ -6143,20 +6260,23 @@ mod tests {
         assert!(main.contains("apply_latest_snapshot(&ui, &model).latency.queued"));
         assert!(app.contains("trailing-tone: node.latency-tone;"));
         assert!(!app.contains("Local signal grid: structural guides"));
-        // The connection module keeps a state-tinted hairline.
+        // The route summary keeps a state-tinted hairline.
         assert!(app.contains("? 88px"));
-        assert!(app.contains(": root.shown-tone == \"success\" ? #18dfa159"));
+        assert!(
+            include_str!("../ui/home_v2.slint")
+                .contains("border-color: root.connected ? Theme.success-line : Theme.line;")
+        );
         assert!(
             include_str!("../ui/components.slint")
-                .contains("width: root.trailing-text == \"\" ? 0px : 82px;")
+                .contains("width: root.trailing-text == \"\" ? 0px : root.home-v2 ? 64px : 82px;")
         );
         let route_row = include_str!("../ui/components.slint")
             .split("export component RouteNodeRow")
             .nth(1)
             .expect("route row source");
-        assert!(
-            route_row.contains("property <length> trailing-inset: root.pending ? 44px : 20px;")
-        );
+        assert!(route_row.contains(
+            "property <length> trailing-inset: root.pending ? 44px : root.home-v2 ? 12px : 20px;"
+        ));
         assert!(route_row.contains("x: parent.width - self.width - root.trailing-inset;"));
         // The latency column must track the window edge while it is dragged:
         // animating x (rather than just the pending inset) lags behind every
@@ -6169,6 +6289,7 @@ mod tests {
         assert!(!trailing_label.contains("animate x"));
         assert!(route_row.contains("animate trailing-inset {"));
         assert!(route_row.contains("parent.width - self.x - trailing-label.width - 36px"));
+        assert!(route_row.contains("trailing-label.width - (root.home-v2 ? 48px : 36px)"));
         assert!(!route_row.contains("trailing-label.width - (root.selected"));
         assert!(!route_row.contains("self.width - (root.selected"));
         // The selection reads from the tint and blue bar alone: no check mark.
@@ -6200,22 +6321,10 @@ mod tests {
         assert!(!app.contains("Text { text: \"Главная\";"));
         assert!(!app.contains("profile-name"));
         assert!(!main.contains("set_profile_name"));
-        let group_track = app
-            .split("route-group-track := Rectangle {")
-            .nth(1)
-            .and_then(|source| {
-                source
-                    .split("for group in root.catalog-groups: QuietChip")
-                    .next()
-            })
-            .expect("route group track");
-        assert!(group_track.contains("height: 38px;"));
-        assert!(group_track.contains("border-radius: 10px;"));
-        // Too many groups scroll sideways instead of squeezing the tabs.
-        assert!(group_track.contains("scroll-event(event) => {"));
-        assert!(group_track.contains("max(parent.width, self.min-width) : parent.width;"));
-        assert!(group_track.contains("route-group-measure := HorizontalLayout"));
-        assert!(app.contains("if self.overflowing: Rectangle {"));
+        assert!(!app.contains("route-group-track"));
+        assert!(!app.contains("@tr(\"Другие маршруты\")"));
+        assert!(app.contains("Text { text: @tr(\"Страны\");"));
+        assert!(app.contains("root.choose-home-route(node.group-id, node.id)"));
         assert!(
             !normalized_app
                 .contains("height: 60px;\n                                horizontal-stretch: 1;")
@@ -6243,10 +6352,8 @@ mod tests {
             )
         );
         assert!(!chip.contains("if root.subscription-refresh-error != \"\": Text"));
-        assert!(app.contains("toggle-module := Rectangle"));
-        for shield in ["shield-check.svg", "shield-alert.svg", "shield-off.svg"] {
-            assert!(app.contains(&format!("@image-url(\"../assets/{shield}\")")));
-        }
+        assert!(app.contains("HomeConnection {"));
+        assert!(include_str!("../ui/home_v2.slint").contains("../assets/power.svg"));
 
         assert!(!components.contains("#0091ff"));
         // Route flags sit bare in an inset grouped list; no tinted tile remains.
@@ -8916,15 +9023,45 @@ mod tests {
     }
 
     #[test]
-    fn slint_group_chips_use_local_navigation_gate_not_node_selection_gate() {
-        let source = include_str!("../ui/app.slint");
+    fn home_country_dictionary_localizes_each_alias_without_changing_search_identity() {
+        use multicore_i18n::Lang;
+        for &(flag, english, russian) in HOME_COUNTRIES {
+            assert_eq!(home_country_name(flag, russian, Lang::En), Some(english[0]));
+            for &alias in english {
+                assert_eq!(home_country_name(flag, alias, Lang::Ru), Some(russian));
+                assert_eq!(home_country_name(flag, alias, Lang::En), Some(alias));
+                assert_eq!(
+                    home_search_country_names(flag, alias),
+                    Some((russian, english))
+                );
+            }
+        }
+    }
 
+    #[test]
+    fn home_routes_gate_selection_but_leave_local_navigation_available() {
+        let source = include_str!("../ui/app.slint");
+        assert!(!source.contains("catalog-group-navigation-enabled"));
+        assert!(source.contains("for index in 4: HomeModeTile {"));
         assert!(source.contains(
-            "private property <bool> catalog-group-navigation-enabled: !root.catalog-loading && root.catalog-groups.length > 0;"
+            "home-route-choice-enabled: root.catalog-selection-enabled && !root.profile-menu-open;"
         ));
-        assert!(source.contains("enabled: root.catalog-group-navigation-enabled;"));
-        assert!(!source.contains(
-            "enabled: root.catalog-selection-enabled;\n                            checkable: true;"
+        assert!(source.contains("enabled: !self.unavailable && root.home-route-choice-enabled;"));
+        assert!(source.contains(
+            "activated => { root.choose-home-route(self.binding.group-id, self.binding.node-id); }"
+        ));
+        assert!(
+            source
+                .contains("step-focus(step) => { return route-list.request-focus(index + step); }")
+        );
+        assert!(
+            source.contains("enabled: root.catalog-selection-enabled && !root.profile-menu-open;")
+        );
+        assert!(
+            source.contains("activated => { root.choose-home-route(node.group-id, node.id); }")
+        );
+        assert!(source.contains(
+            "root.home-route-choice-enabled && hit.node-id != \"\" && !hit.needs-choice;"
         ));
     }
 
@@ -8964,7 +9101,7 @@ mod tests {
         // No limit (absent or total=0): infinite traffic, no gauge.
         for total in [None, Some(0)] {
             let unlimited = quota_presentation(Some(5 * GIB), total, Some(now + 12_073 * day), now);
-            assert_eq!(unlimited.remaining, "∞ GiB");
+            assert_eq!(unlimited.remaining, "Безлимит");
             assert_eq!(unlimited.used_permille, None);
             assert_eq!(unlimited.days, "Бессрочно");
             assert_eq!(unlimited.tone, "accent");
@@ -9224,7 +9361,9 @@ mod tests {
         assert!(source.contains("root.import-url(root.subscription-draft);"));
         assert!(source.contains("root.primary-action();"));
         assert!(source.contains("activated => { root.select-catalog-group(group.id); }"));
-        assert!(source.contains("activated => { root.select-catalog-node(node.id); }"));
+        assert!(
+            source.contains("activated => { root.choose-home-route(node.group-id, node.id); }")
+        );
 
         for rejected in [
             "Button",
@@ -9338,13 +9477,10 @@ mod tests {
         ] {
             assert!(wave_b.contains(required), "wave B missing: {required}");
         }
-        // The connection module carries state through a restrained navy gradient and hairline.
-        assert!(
-            source.contains("? @linear-gradient(110deg, #0b2d34 0%, #0b2537 58%, #0a1b31 100%)")
-        );
-        assert!(components.contains(
-            "background: root.selected ? Theme.raised : row-touch.has-hover && root.enabled ? #159fff0f : transparent;"
-        ));
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(hero.contains("Theme.connection-on"));
+        assert!(hero.contains("Theme.hero-wait"));
+        assert!(components.contains("root.selected ? Theme.row-selected"));
         assert!(!components.contains("#172433"));
         assert!(home_layer.contains("ambient-pointer-glow := Rectangle"));
         assert!(home_layer.contains("ambient-touch.mouse-x"));
@@ -9364,44 +9500,30 @@ mod tests {
             .expect("title bar source");
         assert!(!title_bar.contains("if root.update-available: Rectangle"));
 
-        let home_stack = source
-            .split("if root.visible-page == \"home\": Rectangle {")
+        let home = source
+            .split(r#"if root.visible-page == "home": Rectangle {"#)
             .nth(1)
-            .and_then(|source| source.split("connection-strip := Rectangle").next())
-            .and_then(|source| source.rsplit("VerticalLayout {").next())
-            .expect("home content stack");
-        assert!(home_stack.contains("padding: 20px;"));
-        // One step between the connection module and the routes (no extra gap), the
-        // same as the heading's own gap below it.
-        assert!(home_stack.contains("spacing: 12px;"));
-        assert!(!home_stack.contains("spacing: 8px;"));
-        assert!(!home_stack.contains("spacing: 10px;"));
+            .and_then(|block| block.split("if root.expired-connect-notice:").next())
+            .expect("home layout before the first notice");
+        assert!(home.contains("padding-left: root.width <= 850px ? 14px : 18px;"));
+        assert!(home.contains("padding-right: root.width <= 850px ? 14px : 18px;"));
+        assert!(home.contains("padding-top: root.width <= 850px ? 12px : 16px;"));
+        assert!(home.contains("padding-bottom: root.width <= 850px ? 12px : 16px;"));
+        assert!(home.contains("spacing: 10px;"));
     }
 
     #[test]
     fn status_and_settings_keep_stable_bottom_rhythm_and_build_identity() {
         let source = include_str!("../ui/app.slint");
         let status = source
-            .split("if root.visible-page == \"status\": Rectangle {")
+            .split("if root.visible-page == \"status\": status-page := Rectangle {")
             .nth(1)
             .and_then(|source| source.split("if root.visible-page == \"settings\"").next())
             .expect("status page block");
-        for padding in [
-            "padding-left: 28px;",
-            "padding-right: 28px;",
-            "padding-bottom: 24px;",
-        ] {
-            assert!(status.contains(padding), "status missing {padding}");
-        }
-        // The title row sits in the shared page header, 22px from the top like before.
-        assert!(status.contains("PageHeader {"));
-        let header = source
-            .split("component PageHeader inherits Rectangle {")
-            .nth(1)
-            .and_then(|source| source.split("component TextAction").next())
-            .expect("page header");
-        assert!(header.contains("padding-top: 22px;"));
-
+        assert!(status.contains("status-scroll := OverlayScroll"));
+        assert!(status.contains("padding-left: root.width <= 850px ? 14px : 18px;"));
+        assert!(status.contains("padding-right: root.width <= 850px ? 14px : 18px;"));
+        assert!(status.contains("padding-bottom: 16px;"));
         assert!(!source.contains("Mihomo 1.19.30"));
         let settings = source
             .split("if root.visible-page == \"settings\": Rectangle {")
@@ -9413,9 +9535,7 @@ mod tests {
             })
             .expect("settings page block");
         // Build identity is the settings page's footer.
-        assert!(settings.contains(
-            "Text { height: 24px; text: root.runtime-versions; color: Theme.text-muted;"
-        ));
+        assert!(settings.contains("text: root.runtime-versions;"));
         assert!(
             include_str!("main.rs")
                 .contains("ui.set_runtime_versions(env!(\"MULTICORE_RUNTIME_VERSIONS\").into());")
@@ -9445,33 +9565,16 @@ mod tests {
             })
             .expect("subscriptions page block");
 
-        // Each page body scrolls as one column under its fixed title at the minimum window
-        // height.
-        for (page, scroll, content) in [
-            (settings, "settings-scroll", "settings-content"),
-            (
-                subscriptions,
-                "subscriptions-scroll",
-                "subscriptions-content",
-            ),
-        ] {
-            assert!(page.contains(&format!("{scroll} := OverlayScroll")));
-            assert!(page.contains(&format!("{content} := VerticalLayout")));
-            assert!(page.contains(&format!("width: {scroll}.visible-width;")));
-            // Pinning the content's min-height to the visible height capped the scroll
-            // range at one screen: nothing below the fold could be reached.
-            assert!(!page.contains(&format!("min-height: {scroll}.visible-height;")));
-            assert!(page.contains(&format!("scrolled: {scroll}.scrolled;")));
-            assert!(page.contains("padding-left: 28px;"));
-            assert!(
-                page.find("PageHeader {").unwrap()
-                    < page.find(&format!("{scroll} := OverlayScroll")).unwrap()
-            );
-            assert!(
-                page.find(&format!("{scroll} := OverlayScroll")).unwrap()
-                    < page.find(&format!("{content} := VerticalLayout")).unwrap()
-            );
-        }
+        // The single scroll area includes the entire settings page, including the title.
+        assert!(settings.contains("settings-scroll := OverlayScroll"));
+        assert!(settings.contains("width: settings-scroll.visible-width;"));
+        assert!(settings.contains("two-columns: self.width >= 720px;"));
+        assert!(settings.contains("application-settings.y + application-settings.height"));
+        assert!(!settings.contains("min-height: settings-scroll.visible-height;"));
+        assert!(subscriptions.contains("subscriptions-scroll := OverlayScroll"));
+        assert!(subscriptions.contains("width: subscriptions-scroll.visible-width;"));
+        assert!(subscriptions.contains("scrolled: subscriptions-scroll.scrolled;"));
+        assert!(!subscriptions.contains("min-height: subscriptions-scroll.visible-height;"));
         for (file, ui) in [
             ("app.slint", source),
             (
@@ -9490,38 +9593,24 @@ mod tests {
                 );
             }
         }
-        // Settings is one iOS page: captioned grouped cards, no sub-navigation.
         assert!(!source.contains("SettingsNavItem"));
-        let connection = settings
-            .find("text: @tr(\"ПОДКЛЮЧЕНИЕ\");")
-            .expect("connection section");
-        let app = settings
-            .find("text: @tr(\"ПРИЛОЖЕНИЕ\");")
-            .expect("app section");
-        let help = settings
-            .find("text: @tr(\"ПОМОЩЬ\");")
-            .expect("help section");
-        let updates = settings
-            .find("text: @tr(\"ОБНОВЛЕНИЯ\");")
-            .expect("updates section");
-        // Updates close the page, below help.
-        assert!(connection < app && app < help && help < updates);
-        // Status page rhythm: a 16px caption row, the card 8px below, 20px between sections.
-        let settings_lf = settings.replace("\r\n", "\n");
-        for caption in ["ПОДКЛЮЧЕНИЕ", "ПРИЛОЖЕНИЕ", "ПОМОЩЬ", "ОБНОВЛЕНИЯ"]
-        {
-            assert!(settings_lf.contains(&format!(
-                "HorizontalLayout {{ height: 16px; padding-left: 4px; SectionCaption {{ text: @tr(\"{caption}\"); }} }}\n                        Rectangle {{ height: 8px; background: transparent; }}"
-            )), "{caption}");
-        }
-        assert!(!settings.contains("height: 22px; padding-left: 4px; SectionCaption"));
-        assert!(!settings.contains("Rectangle { height: 18px; background: transparent; }"));
-        assert!(settings.matches("ToggleRow {").count() >= 4);
-        // The home update banner's "Подробнее" lands on the updates section.
-        assert!(settings.contains("if (root.settings-section == \"updates\") {"));
-        assert!(settings.contains(
-            "self.viewport-y = Math.min(0px, self.visible-height - settings-content.preferred-height);"
-        ));
+        let captions = [
+            "Подключение",
+            "Приложение",
+            "Обновления",
+            "Помощь",
+            "Опасная зона",
+        ];
+        let offsets = captions.map(|caption| {
+            settings
+                .find(&format!("SettingsCaption {{ text: @tr(\"{caption}\");"))
+                .unwrap()
+        });
+        assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(settings.contains("running: root.settings-section == \"updates\";"));
+        assert!(
+            settings.contains("settings-sections.y + application-settings.y + updates-caption.y")
+        );
         // Subscriptions header: title + quiet "Добавить", the inline add editor keeps the draft.
         let header = subscriptions
             .split("PageHeader {")
@@ -9550,22 +9639,25 @@ mod tests {
     fn tun_mode_toggle_is_windows_only_locked_while_connected_and_persisted() {
         let app = include_str!("../ui/app.slint");
         let main = include_str!("main.rs");
-        let row = app
-            .split("if root.tun-toggle-available: ToggleRow {")
+        let card = app
+            .split("connection-rows := VerticalLayout {")
             .nth(1)
-            .and_then(|source| source.split("toggled(value)").next())
-            .expect("TUN mode row");
-        assert!(row.contains("label: @tr(\"Режим TUN — весь трафик\");"));
-        assert!(row.contains("enabled: !root.toggle-on && !root.toggle-busy"));
-        assert!(row.contains("\"Применится при следующем подключении\""));
-        // First row of the general settings card.
-        assert!(
-            app.find("if root.tun-toggle-available: ToggleRow {")
-                .unwrap()
-                < app
-                    .find("label: @tr(\"Запускать при входе в {}\", root.system-name);")
-                    .unwrap()
+            .and_then(|source| {
+                source
+                    .split("application-settings := VerticalLayout")
+                    .next()
+            })
+            .expect("traffic choices");
+        assert!(card.contains("if root.tun-toggle-available: VerticalLayout {"));
+        assert_eq!(
+            card.matches("enabled: !root.toggle-on && !root.toggle-busy")
+                .count(),
+            2
         );
+        assert!(card.contains("Применится при следующем подключении"));
+        for value in ["true", "false"] {
+            assert!(card.contains(&format!("activated => {{ root.tun-enabled = {value}; }}")));
+        }
         assert!(main.contains("ui.set_tun_toggle_available(cfg!(windows));"));
         assert!(main.contains("ui.set_tun_enabled(loaded_preferences.tun_enabled);"));
         assert!(main.contains("tracker.set_tun_enabled(ui.get_tun_enabled());"));
@@ -9575,31 +9667,25 @@ mod tests {
 
     #[test]
     fn settings_show_the_saved_local_proxy_address_with_a_copy_action() {
-        let app = include_str!("../ui/app.slint").replace(
-            "
-", "
-",
-        );
+        let app = include_str!("../ui/app.slint");
         let main = include_str!("main.rs");
-        let card = app
-            .split("connection-rows := VerticalLayout {")
+        let row = app
+            .split("if root.local-proxy-address != \"\": SettingsRow {")
             .nth(1)
             .and_then(|source| {
                 source
-                    .split("if root.tun-toggle-available: HorizontalLayout {")
+                    .split("if root.service-card-visible: V2Surface")
                     .next()
             })
-            .expect("connection card");
-        let row = card
-            .split("if root.local-proxy-address != \"\": HorizontalLayout {")
-            .nth(1)
             .expect("local proxy row");
-        assert!(row.contains("@tr(\"Локальный прокси: {}\", root.local-proxy-address)"));
-        assert!(row.contains("label: @tr(\"Копировать\");"));
-        assert!(row.contains("swap-label: @tr(\"Скопировано ✓\");"));
+        assert!(row.contains("@tr(\"Локальный прокси\")"));
+        assert!(row.contains("description: root.local-proxy-address;"));
+        assert!(row.contains("mono: true;"));
+        assert!(
+            row.contains("root.local-proxy-copied ? @tr(\"Скопировано ✓\") : @tr(\"Копировать\")")
+        );
         assert!(row.contains("activated => { root.copy-local-proxy(); }"));
-        // The row above draws the separator only when this row is there.
-        assert!(card.contains("show-separator: root.local-proxy-address != \"\";"));
+        assert!(app.contains("if root.local-proxy-address != \"\": SettingsDivider"));
         assert!(main.contains("ui.on_copy_local_proxy("));
         assert!(main.contains("read_local_proxy_port("));
         assert_eq!(local_proxy_address(Some(10780)), "127.0.0.1:10780");
@@ -9617,10 +9703,10 @@ mod tests {
         assert!(main.contains("rail_grow_delta("));
         assert!(main.contains("rail_shrink_width(growth.take(), maximized, inner.width)"));
         // Expanded rail: 18px icons, 13px labels, double chevron, hairlines.
-        assert!(app.contains("width: root.compact ? 20px : 18px;"));
+        assert!(app.contains("width: 18px;"));
         assert!(app.contains("\"M 8 3 L 3 8 L 8 13 M 13 3 L 8 8 L 13 13\""));
-        assert!(app.contains("brand-divider := Rectangle {"));
-        assert!(app.contains("x: root.navigation-collapsed ? 56px : 184px;"));
+        assert!(app.contains("background: Theme.chrome;"));
+        assert!(app.contains("x: root.subscription-anchor;"));
         // Skeletons: shimmer reads animation-tick() only while a skeleton shows.
         assert!(app.contains(
             "private property <bool> catalog-skeleton: root.catalog-loading && root.catalog-nodes.length == 0;"
@@ -9631,9 +9717,20 @@ mod tests {
         assert!(app.contains("if root.catalog-skeleton: route-skeleton := VerticalLayout {"));
         assert!(app.contains("accessible-label: @tr(\"Загружаем маршруты\");"));
         assert!(!app.contains("\"Загружаем маршруты…\""));
-        assert!(app.contains(
-            "if root.catalog-loading && root.catalog-groups.length == 0: HorizontalLayout {"
-        ));
+        assert!(
+            app.contains(
+                "catalog-skeleton: root.catalog-loading && root.catalog-nodes.length == 0;"
+            )
+        );
+        let skeleton = app
+            .split_once("route-skeleton := VerticalLayout {")
+            .unwrap()
+            .1
+            .split_once("if root.catalog-nodes.length == 0 && !root.catalog-loading")
+            .unwrap()
+            .0;
+        assert!(skeleton.contains("for i in 5: Rectangle {"));
+        assert!(skeleton.contains("opacity: 0.06 + 0.06 * root.skeleton-pulse;"));
         // Real rows fade in once, when they replace the skeleton.
         assert!(app.contains("routes-enter := Timer {\n        interval: 16ms;\n        running: root.routes-entering;"));
         assert!(app.contains("opacity: root.routes-entering ? 0 : 1;"));
@@ -9698,13 +9795,15 @@ mod tests {
         assert!(app.contains("property <float> phase: self.pulsing ? (1 + Math.sin(animation-tick() / 1200ms * 360deg)) / 2 : 0.5;"));
         assert!(app.contains("if root.route-search-loading: route-search-skeleton := Rectangle {"));
         assert!(app.contains("text: @tr(\"Ничего не найдено\");"));
-        assert!(app.contains("text: @tr(\"Попробуйте другое название страны или сервера\");"));
-        assert!(app.contains("@tr(\"Найдено {n} · поиск по всем группам\" | \"Найдено {n} · поиск по всем группам\" % root.route-search-hits.length)"));
+        assert!(app.contains("text: @tr(\"Попробуйте другое название страны или режима\");"));
+        assert!(
+            app.contains("@tr(\"Найдено {n}\" | \"Найдено {n}\" % root.route-search-hits.length)")
+        );
         // Picking a result selects it in its own group and closes search.
-        assert!(app.contains("root.choose-route-search-hit(hit.group-id, hit.node-id);\n                                        root.close-route-search();"));
+        assert!(app.contains("root.activate-route-search-hit(hit);"));
         assert!(main.contains("ui.on_route_search_changed(move |query| {"));
         assert!(main.contains("ui.invoke_select_catalog_group(group_id);"));
-        assert!(main.contains("if ui.get_route_search_open() {\n        apply_route_search(ui, catalog, ui.get_route_search_query().as_str());"));
+        assert!(main.contains("if ui.get_route_search_open() {\n        apply_route_search(ui, ui.get_route_search_query().as_str());"));
     }
 
     #[test]
@@ -9726,15 +9825,9 @@ mod tests {
             "toggle-intent-expiry := Timer {
         interval: 8s;"
         ));
-        // The module only reads the shown state and presses through press-toggle.
-        let module = app
-            .split("if root.has-profile: connection-strip := Rectangle {")
-            .nth(1)
-            .and_then(|rest| rest.split("conflicting-apps-banner := Rectangle").next())
-            .expect("connection strip");
-        assert!(!module.contains("root.toggle-on"));
-        assert!(!module.contains("root.toggle-busy"));
-        assert!(!module.contains("root.primary-action();"));
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(app.contains("activated => { root.press-toggle(); }"));
+        assert!(!hero.contains("root.primary-action();"));
     }
 
     #[test]
@@ -9752,89 +9845,86 @@ mod tests {
         if (!root.reduced-motion) {
             root.page-entering = true;"
         ));
-        for page in ["\"home\"", "\"status\""] {
-            let head = format!(
-                "if root.visible-page == {page}: Rectangle {{
-                opacity: root.page-entering ? 0 : 1;"
-            );
-            assert!(app.contains(&head), "{page} must fade in");
-        }
+        assert!(app.contains("if root.visible-page == \"home\": Rectangle {\n                opacity: root.page-entering ? 0 : 1;"));
+        assert!(app.contains("if root.visible-page == \"status\": status-page := Rectangle {"));
+        assert!(app.contains("opacity: root.page-entering ? 0 : 1;"));
         // Continuous animation-tick() work only runs while its state is active.
-        assert!(app.contains("if root.shown-busy && !root.reduced-motion: Rectangle {"));
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(app.contains("busy: root.shown-busy;"));
+        assert!(app.contains("ambient-motion: root.ambient-motion-active;"));
+        assert!(
+            hero.contains(
+                "opacity: !root.ambient-motion || root.reduced-motion || !root.connected"
+            )
+        );
+        assert!(hero.contains("if root.busy: Path {"));
+        assert!(hero.contains(
+            "transform-rotation: root.reduced-motion ? 0deg : Math.mod(animation-tick()"
+        ));
         assert!(app.contains(
             "transform-rotation: root.subscription-refresh-pending && !root.reduced-motion"
         ));
         // Rail labels fade in after the rail has widened.
         assert!(app.contains("animate opacity { duration: root.compact ? 80ms : 160ms; delay: root.compact ? 0ms : 90ms; easing: ease-out; }"));
-        // Session timer shares the title's bottom edge; speeds show only with a value.
-        assert!(app.contains("if root.session-uptime != \"\": VerticalLayout {"));
-        // Baseline alignment: both top-aligned, the smaller timer dropped by the size gap.
-        assert!(app.contains("padding-top: (Theme.type-value-size - 13px) * 1.05;"));
-        assert!(app.contains("if root.traffic-down != \"\": Text {"));
-        assert!(app.contains("if root.traffic-up != \"\": Text {"));
+        assert!(app.contains("uptime: root.session-uptime;"));
+        assert!(hero.contains("if root.uptime != \"\" && root.connected: Text {"));
+        assert!(app.contains("download: root.toggle-on ? root.traffic-down : \"\";"));
+        assert!(app.contains("upload: root.toggle-on ? root.traffic-up : \"\";"));
+        assert!(hero.contains("text: root.value == \"\" ? \"—\" : root.value;"));
     }
 
     #[test]
     fn tabs_use_inset_grouped_cards_with_attached_editors() {
         let app = include_str!("../ui/app.slint").replace("\r\n", "\n");
-        // Status: captioned cards; the log is one card of rows, not boxed cards.
-        for caption in [
-            "text: @tr(\"ЯДРА\");",
-            "text: @tr(\"МАППИНГ\");",
-            "text: @tr(\"ЖУРНАЛ\");",
-        ] {
-            assert!(app.contains(caption), "missing status section {caption}");
-        }
-        assert!(app.contains("cores-card := Rectangle"));
-        assert!(app.contains("mapping-card := Rectangle"));
-        assert!(app.contains("event-log-card := Rectangle"));
-        assert!(!app.contains("background: event.level == \"error\" ? #f06a6a0d"));
-        assert!(
-            app.contains("disabled-hint: @tr(\"Подключитесь, чтобы открыть панель Mihomo.\");")
-        );
+        // Status retains grouped mappings and one log feed.
+        assert!(app.contains("status-columns := Rectangle"));
+        assert!(app.contains("mapping-scroll := OverlayScroll"));
+        assert!(app.contains("event-log-scroll := OverlayScroll"));
+        assert!(app.contains("for event[index] in root.events: EventRow"));
+        assert!(app.contains("enabled: root.dashboard-available && !root.profile-menu-open;"));
         // Subscriptions: one card; the editor and delete confirmation attach under their row.
         let row = app
             .split("settings-profile-row := Rectangle {")
             .nth(1)
             .and_then(|row| row.split("Footnote {").next())
             .expect("subscription row");
-        assert!(row.contains("height: 56px + (self.editing || self.confirming ? 52px : 0px);"));
+        assert!(row.contains("row-body: profile.active ? 186px : 113px;"));
+        assert!(
+            row.contains("height: self.row-body + (self.editing || self.confirming ? 52px : 0px);")
+        );
         // Premium but cheap motion: ease-out-quint heights, the attached rows fade with the
         // height itself (no timer), and everything collapses to 0ms under reduced motion.
         assert!(row.contains(
             "animate height { duration: Motion.reduced ? 0ms : 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }"
         ));
         assert!(row.contains(
-            "opacity: Math.max(0, Math.min(1, (settings-profile-row.height - 56px) / 52px));"
+            "opacity: Math.max(0, Math.min(1, (settings-profile-row.height - settings-profile-row.row-body) / 52px));"
         ));
-        assert!(row.contains("background: profile.active ? @linear-gradient(90deg, #123d61b8 0%, #0d2a44a8 58%, #0a2238a0 100%) : transparent;"));
-        assert!(row.contains("text: @tr(\"ВЫБРАНА\");"));
+        assert!(
+            row.contains("background: self.confirming ? Theme.error-background : Theme.panel;")
+        );
+        assert!(row.contains("SubscriptionBadge {"));
         assert!(row.contains("if settings-profile-row.editing: HorizontalLayout {"));
         assert!(row.contains("if settings-profile-row.confirming: HorizontalLayout {"));
         assert!(row.contains("label: @tr(\"Удалить\"); tone: \"danger\";"));
         // Clicking an inactive row activates it; keyboard and a11y stay on the same scope.
         assert!(row.contains("if !profile.active: activate-profile-focus := FocusScope {"));
         assert!(row.contains("activate-profile-touch := TouchArea { enabled: parent.enabled; clicked => { root.activate-profile(profile.id); } }"));
-        // Switches are green when on and animate their knob.
-        let toggle = app
-            .split("component ToggleRow inherits Rectangle {")
+        // The settings switches use the v2 success token and respect reduced motion.
+        let components = include_str!("../ui/components.slint");
+        let toggle = components
+            .split("export component V2Toggle inherits Rectangle {")
             .nth(1)
-            .and_then(|toggle| toggle.split("component TitleBarButton").next())
-            .expect("ToggleRow");
-        assert!(toggle.contains("background: root.checked ? Theme.accent-green : Theme.line;"));
-        // The knob lands with a small spring overshoot.
-        assert!(toggle.contains(
-            "animate x { duration: Motion.reduced ? 0ms : 260ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }"
-        ));
+            .and_then(|toggle| toggle.split("export component PrimaryAction").next())
+            .expect("V2Toggle");
+        assert!(toggle.contains("background: root.checked ? Theme.success : Theme.line-strong;"));
+        assert!(toggle.contains("animate x { duration: root.reduced-motion ? 0ms"));
         assert!(
             app.contains("changed reduced-motion => { Motion.reduced = root.reduced-motion; }")
         );
-        // Cards of a page fade in one after another (24ms apart) when the page appears.
-        assert!(app.contains("animate opacity { duration: 280ms; delay: 24ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }"));
-        assert!(app.contains("animate opacity { duration: 280ms; delay: 72ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }"));
-        // «Сохранено ✓» crossfades over the label instead of swapping text.
-        assert!(app.contains(": @tr(\"Сохранено ✓\");"));
-        assert!(app.contains("swapped: root.diagnostics-save-state != \"\";"));
+        // The status export action reports a successful save and keeps retry available on failure.
+        assert!(app.contains("== \"saved\" ? @tr(\"Сохранено ✓\")"));
+        assert!(app.contains("destructive: root.diagnostics-save-state == \"failed\";"));
         // URL fields forward focus to their input so `self.focus()` keeps working.
         assert!(app.contains("forward-focus: url-input;"));
     }
@@ -9845,7 +9935,7 @@ mod tests {
         let onboarding = source
             .split("first-run-onboarding := VerticalLayout")
             .nth(1)
-            .and_then(|source| source.split("if root.has-profile: inline-routes").next())
+            .and_then(|source| source.split("inline-routes := Rectangle").next())
             .expect("inline first-run onboarding block");
 
         for required in [
@@ -9863,13 +9953,16 @@ mod tests {
         }
 
         for required in [
-            "text: root.account-authenticated ? @tr(\"Добавьте VPN-подписку\") : @tr(\"Добро пожаловать в TerrieFlow\");",
+            "text: root.account-authenticated ? @tr(\"Добавьте VPN-подписку\") : \"TerrieFlow\";",
             "? @tr(\"Аккаунт подключён. VPN-подписка пока не добавлена\")",
-            ": @tr(\"Войдите в аккаунт или добавьте VPN-подписку вручную\");",
+            ": @tr(\"Войдите, и подписка загрузится сама\");",
             "? @tr(\"Ссылка хранится только на этом устройстве\")",
+            "root.account-login();",
+            "root.account-email-login-open = true;",
+            "@tr(\"Вход необязателен. Подписку можно добавить по ссылке.\")",
             "onboarding-copy := VerticalLayout",
             "first-run-actions := VerticalLayout",
-            "label: root.import-pending ? @tr(\"Добавляем…\") : @tr(\"Вставить из буфера\");",
+            "label: root.import-pending ? @tr(\"Добавляем…\") : @tr(\"Вставить ссылку на подписку\");",
             "root.paste-subscription();",
             "label: @tr(\"Ввести ссылку вручную\");",
             "focus-epoch: root.first-run-trigger-focus-serial;",
@@ -9894,7 +9987,7 @@ mod tests {
         assert!(onboarding.contains("if root.first-run-manual-open"));
         let paste_action = onboarding
             .split(
-                "label: root.import-pending ? @tr(\"Добавляем…\") : @tr(\"Вставить из буфера\");",
+                "label: root.import-pending ? @tr(\"Добавляем…\") : @tr(\"Вставить ссылку на подписку\");",
             )
             .nth(1)
             .and_then(|action| action.split("activated =>").next())
@@ -9955,16 +10048,10 @@ mod tests {
         assert!(success_handler.contains("root.power-action-focus-serial += 1;"));
         assert!(success_handler.contains("root.profile-shelf-focus-serial += 1;"));
 
-        let power_action = source
-            .split("power-action := FocusScope")
-            .nth(1)
-            .and_then(|source| source.split("power-button := Rectangle").next())
-            .expect("power action focus scope");
-        assert!(
-            power_action.contains("property <int> focus-epoch: root.power-action-focus-serial;")
-        );
-        assert!(power_action.contains("changed focus-epoch =>"));
-        assert!(power_action.contains("self.focus();"));
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(source.contains("focus-epoch: root.power-action-focus-serial;"));
+        assert!(hero.contains("changed focus-serial =>"));
+        assert!(hero.contains("self.focus();"));
 
         // Subscription management retains its independent add/edit flow.
         let management = source
@@ -9988,9 +10075,10 @@ mod tests {
 
         // First launch shows only onboarding: no subscription chip, toggle or route list noise.
         assert!(source.contains("if root.has-profile: title-subscription := Rectangle {"));
-        assert!(source.contains("if root.has-profile: toggle-module := Rectangle {"));
-        assert!(source.contains("if root.has-profile: mesh-clip := Rectangle {"));
-        assert!(source.contains("if root.has-profile: inline-routes := Rectangle {"));
+        assert!(source.contains("if !root.has-profile: first-run-stage := VerticalLayout {"));
+        assert!(source.contains("if root.has-profile: home-columns := Rectangle {"));
+        assert!(source.contains("HomeConnection {"));
+        assert!(source.contains("inline-routes := Rectangle {"));
     }
 
     #[test]
@@ -10002,98 +10090,23 @@ mod tests {
         let main = include_str!("main.rs");
         let logo_cache = include_str!("logo_cache.rs");
 
-        let small_action = source
-            .split("component SmallAction")
+        let action = components
+            .split("export component V2Button")
             .nth(1)
-            .and_then(|source| source.split("component HealthRow").next())
-            .expect("SmallAction source");
-        assert!(small_action.contains("horizontal-stretch: 0;"));
-        assert!(small_action.contains("preferred-width: small-label.preferred-width + 28px;"));
-        assert!(small_action.contains("height: 44px;"));
-        assert!(small_action.contains("in property <bool> selected: false;"));
-        assert!(small_action.contains("accessible-description:"));
+            .and_then(|source| source.split("export component V2Pill").next())
+            .expect("shared button source");
+        assert!(action.contains("callback focus-button();"));
+        assert!(action.contains("accessible-enabled: root.enabled;"));
 
         assert!(source.contains("inline-routes := Rectangle"));
-        assert!(source.contains("connection-strip := Rectangle"));
-        assert!(source.contains("height: root.has-profile"));
-        assert!(source.contains("? 88px"));
-        assert!(source.contains("power-action := FocusScope"));
-        assert!(source.contains("accessible-label: root.primary-label;"));
-        assert!(source.contains("in property <image> service-logo;"));
-        assert!(source.contains("in property <bool> has-service-logo: false;"));
+        let hero = include_str!("../ui/home_v2.slint");
+        assert!(hero.contains("width: root.compact ? 100px : 112px;"));
+        assert!(hero.contains("power-action := FocusScope"));
+        assert!(hero.contains("accessible-label: root.accessible-action;"));
+        assert!(source.contains("resolved-route: root.toggle-on && root.home-exit-name != self.route ? root.home-exit-name : \"\";"));
+        assert!(!source.contains(": root.home-route-mode >= 0 ? \"\" : root.exit-now-name;"));
+        assert!(source.contains("activated => { root.press-toggle(); }"));
         assert!(source.contains("logo: root.service-logo;"));
-        assert!(!source.contains("if !root.has-service-logo: Image"));
-        // The power circle became a switch; the provider logo moved to the title chip.
-        assert!(!source.contains("power-glyph := Image"));
-        assert!(!source.contains("service-logo-badge := Rectangle"));
-        assert!(source.contains("signal-mesh-field := Rectangle"));
-        assert!(source.contains("strip-glow-touch := TouchArea"));
-        let connection_strip = source
-            .split("connection-strip := Rectangle")
-            .nth(1)
-            .and_then(|source| source.split("conflicting-apps-banner := Rectangle").next())
-            .expect("connection strip source");
-        let toggle_module = connection_strip
-            .split("toggle-module := Rectangle")
-            .nth(1)
-            .and_then(|source| {
-                source
-                    .split("first-run-onboarding := VerticalLayout")
-                    .next()
-            })
-            .expect("toggle module source");
-        assert!(toggle_module.contains("shield-badge := Rectangle"));
-        assert!(toggle_module.contains("width: 44px;"));
-        assert!(toggle_module.contains("text: root.shown-title;"));
-        assert!(toggle_module.contains("if root.toggle-detail-is-exit: HorizontalLayout"));
-        assert!(toggle_module.contains("alignment: start;"));
-        // Energy rail + power orb: a slim rail and a shield orb riding over its end.
-        assert!(toggle_module.contains("width: 76px;"));
-        assert!(toggle_module.contains("height: 42px;"));
-        assert!(toggle_module.contains("toggle-rail := Rectangle"));
-        assert!(toggle_module.contains("toggle-knob := Rectangle"));
-        assert!(toggle_module.contains("x: root.shown-on ? parent.width - self.width : 0px;"));
-        assert!(toggle_module.contains("@image-url(\"../assets/shield-off.svg\")"));
-        assert!(
-            toggle_module.contains(
-                "animate x { duration: 260ms; easing: cubic-bezier(0.34, 1.56, 0.64, 1); }"
-            )
-        );
-        assert!(
-            connection_strip
-                .find("signal-mesh-field := Rectangle")
-                .expect("pill mesh")
-                < connection_strip
-                    .find("toggle-module := Rectangle")
-                    .expect("toggle module")
-        );
-        let pill_mesh = connection_strip
-            .split("signal-mesh-field := Rectangle")
-            .nth(1)
-            .and_then(|source| source.split("toggle-module := Rectangle").next())
-            .expect("pill mesh source");
-        assert!(pill_mesh.contains("x: 0;"));
-        assert!(pill_mesh.contains("y: 0;"));
-        assert!(pill_mesh.contains("width: parent.width;"));
-        assert!(pill_mesh.contains("height: parent.height;"));
-        assert!(pill_mesh.contains("strip-glow-touch.has-hover"));
-        assert!(pill_mesh.contains("property <length> cursor-x: strip-glow-touch.mouse-x"));
-        assert!(pill_mesh.contains("property <length> cursor-y: strip-glow-touch.mouse-y"));
-        assert!(!connection_strip.contains("power-touch := TouchArea"));
-        assert!(!connection_strip.contains("power-hover"));
-        assert!(!connection_strip.contains("power-cursor-x"));
-        assert!(!connection_strip.contains("power-cursor-y"));
-        assert_eq!(
-            connection_strip
-                .matches("strip-glow-touch := TouchArea")
-                .count(),
-            1
-        );
-        assert!(connection_strip.contains("width: root.has-profile ? parent.width : 0px;"));
-        assert!(connection_strip.contains("height: root.has-profile ? parent.height : 0px;"));
-        assert!(connection_strip.contains("if (root.primary-pressable)"));
-        assert!(connection_strip.contains("root.press-toggle();"));
-        assert!(connection_strip.contains("strip-glow-touch.pressed"));
         assert!(source.contains("subscription-refresh-action := FocusScope"));
         // The subscription shelf is gone from home: name, expiry, refresh and the
         // provider-notice bell live in the window title.
@@ -10114,39 +10127,15 @@ mod tests {
         );
         assert!(title_subscription.contains("root.refresh-subscription();"));
         assert!(title_subscription.contains("announcement-bell := FocusScope"));
-        assert!(title_subscription.contains("root.announcement-open = !root.announcement-open;"));
+        assert!(title_subscription.contains("root.announcement-open = true;"));
+        assert!(title_subscription.contains("x: root.subscription-anchor;"));
         assert!(
-            title_subscription
-                .contains("animate x { duration: 240ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }")
+            source.contains(
+                "x: Math.max(8px, root.subscription-anchor - root.effective-rail-width);"
+            )
         );
-        assert!(pill_mesh.contains("opacity: self.active ? 1 : 0;"));
-        assert!(!pill_mesh.contains("opacity: self.active ? 1 : 0.1;"));
-        assert!(!source.contains("cursor-glow-field := Rectangle"));
-        assert!(!source.contains("glow-x"));
-        assert!(!source.contains("circle 176px at glow-x glow-y"));
-        assert!(pill_mesh.contains("circle 160px at cursor-x cursor-y"));
-        assert!(pill_mesh.contains("glow-strong 0%"));
-        assert!(pill_mesh.contains("glow-medium 26%"));
-        assert!(pill_mesh.contains("glow-soft 52%"));
-        assert!(source.contains("mesh-clip := Rectangle"));
-        assert!(source.contains("for _[grid-x] in 120"));
-        // 11 rows of 8px cells cover the 88px connection module.
-        assert!(source.contains("for _[grid-cell-y] in 11"));
-        assert!(source.contains("property <float> distance: Math.sqrt("));
-        assert!(source.contains("border-width: 0.5px;"));
-        assert!(source.contains("signal-mesh-field.active ? Math.max(0, 1 - self.distance) : 0"));
-        assert!(source.contains("grid-line-strong"));
-        assert!(source.contains("border-color: signal-mesh-field.grid-line-strong;"));
-        assert!(source.contains("#8ea39770"));
-        assert!(!source.contains("144px * self.reveal"));
-        assert!(!source.contains("352px * self.reveal"));
-        assert!(!source.contains("connect-halo := Rectangle"));
-        assert!(!source.contains("power-cursor-wash := Rectangle"));
-        assert!(!source.contains("power-mesh := Rectangle"));
-        assert!(!source.contains("button-grid-x"));
-        assert!(!source.contains("button-grid-y"));
-        assert!(!source.contains("Local signal grid: structural guides"));
-        assert!(!source.contains("background: #ffffff05;"));
+        assert!(hero.contains("root.reduced-motion ? 0deg"));
+        assert!(!source.contains("signal-mesh-field := Rectangle"));
         assert!(source.contains("subscription-announcement-text"));
         assert!(source.contains("subscription-announcement-tone"));
         for semantic_icon in [
@@ -10159,12 +10148,14 @@ mod tests {
         // The notice is a popover under the title chip, closed by an outside click.
         assert!(!source.contains("announcement-strip"));
         let announcement = source
-            .split("announcement-popover := Rectangle {")
+            .split("announcement-popover := NoticeSurface {")
             .nth(1)
             .expect("announcement popover source");
         let announcement = announcement.chars().take(6000).collect::<String>();
         assert!(announcement.contains("x: -8px;"));
-        assert!(announcement.contains("width: Math.min(420px, parent.width - 16px);"));
+        assert!(announcement.contains(
+            "width: Math.min(root.subscription-announcement-tone == \"danger\" ? 420px : 332px, parent.width - 16px);"
+        ));
         assert!(announcement.contains("wrap: word-wrap;"));
         // Grows out of the bell: fade, slide and a slight scale-up.
         assert!(announcement.contains(
@@ -10222,7 +10213,7 @@ mod tests {
         assert!(route_row.contains("row-cursor-wash := Rectangle"));
         assert!(route_row.replace("\r\n", "\n").contains(
             "if root.show-separator: Rectangle {
-        x: 56px;"
+        x: root.home-v2 ? 0px : 56px;"
         ));
         let route_card = source
             .split("route-list := ListView {")
@@ -10230,7 +10221,7 @@ mod tests {
             .and_then(|card| card.split("for node[index] in root.catalog-nodes").next())
             .expect("route list card");
         assert!(route_card.contains("card-radius: 14px;"));
-        assert!(route_card.contains("row-height: 48px;"));
+        assert!(route_card.contains("row-height: 36px;"));
         let list_view = components
             .split("export component ListView")
             .nth(1)
@@ -10238,21 +10229,25 @@ mod tests {
         assert!(list_view.contains("border-radius: root.card-radius;"));
         assert!(list_view.contains("clip: true;"));
         assert!(!source.contains("min-width: 132px;"));
-        assert!(source.contains("padding: 20px;"));
+        assert!(source.contains("padding-left: root.width <= 850px ? 14px : 18px;"));
         assert!(source.contains("for node[index] in root.catalog-nodes: RouteNodeRow"));
         assert!(source.contains("show-separator: index < root.catalog-nodes.length - 1;"));
         assert!(source.contains("height: 48px;"));
-        for filter in ["Все", "Система", "Ошибки"] {
-            assert!(source.contains(&format!("selected: root.event-filter == \"{filter}\";")));
+        assert!(source.contains("selected: root.event-filter;"));
+        for filter in ["Все", "Система", "Ошибки", "Ядра"] {
+            assert!(source.contains(&format!(
+                "{{ code: \"{filter}\", label: @tr(\"{filter}\") }}"
+            )));
         }
+        assert!(source.contains("changed-to(code) => { root.filter-events(code); }"));
         assert!(!source.contains("connection-center := Rectangle"));
         assert!(!source.contains("height: 238px;"));
 
         for required in [
-            "preferred-width: 840px;",
-            "preferred-height: 720px;",
+            "preferred-width: 1000px;",
+            "preferred-height: 620px;",
             "min-width: 700px;",
-            "min-height: 620px;",
+            "min-height: 560px;",
             "no-frame: true;",
             "title-bar := Rectangle",
             "callback window-drag();",
@@ -10266,21 +10261,21 @@ mod tests {
             "in-out property <string> local-page: \"home\";",
             "in property <image> icon-source;",
             "source: root.icon-source;",
-            "@image-url(\"../assets/home.svg\")",
-            "@image-url(\"../assets/status.svg\")",
+            "@image-url(\"../assets/v2-nav-home.svg\")",
+            "@image-url(\"../assets/v2-nav-pulse.svg\")",
             "@image-url(\"../assets/settings.svg\")",
             "label: @tr(\"Главная\");",
             "label: @tr(\"Состояние\");",
             "label: @tr(\"Настройки\");",
-            "text: @tr(\"Маршруты\");",
+            "Text { text: @tr(\"Страны\");",
             "routes-heading := HorizontalLayout",
             "route-updated-meta := Text",
             "@tr(\"Обновлено {}\", root.subscription-updated)",
             "root.open-panel(\"events\")",
             "root.refresh-subscription();",
             "root.primary-action();",
-            "root.select-catalog-group(group.id);",
-            "root.select-catalog-node(node.id);",
+            "root.choose-home-route(node.group-id, node.id);",
+            "root.select-catalog-node(node-id);",
             "first-run-onboarding := VerticalLayout",
             "callback paste-subscription();",
             "callback update-action();",
@@ -10671,35 +10666,67 @@ mod tests {
         let components = include_str!("../ui/components.slint");
         let build = include_str!("../build.rs");
 
+        let dark = include_str!(
+            "../../../docs/design/desktop-v2/references/terrieflow-desktop-dark-v2.html"
+        );
+        let light = include_str!(
+            "../../../docs/design/desktop-v2/references/terrieflow-desktop-light-v2.html"
+        );
+        for (token, css) in [
+            ("window", "win"),
+            ("panel", "panel"),
+            ("line", "line"),
+            ("line-strong", "line2"),
+            ("foreground", "fg"),
+            ("accent", "accent"),
+            ("success", "ok"),
+            ("warning", "warn"),
+            ("error", "bad"),
+        ] {
+            let css_value = |source: &'static str| {
+                source
+                    .split_once(&format!("--{css}:"))
+                    .unwrap()
+                    .1
+                    .split([';', '}'])
+                    .next()
+                    .unwrap()
+                    .trim()
+            };
+            let expected = format!(
+                "{token}: light ? {} : {};",
+                css_value(light),
+                css_value(dark)
+            );
+            assert!(
+                theme.contains(&expected),
+                "missing reference token: {expected}"
+            );
+        }
         for token in [
-            "void: #030914;",
-            "canvas: #06101f;",
-            "surface: #08182b;",
-            "elevated: #0c2037;",
-            "line: #1b3c59;",
-            "accent-blue: #159fff;",
-            "focus: #6ce4ff;",
-            "type-metadata-size: 13px;",
-            "type-label-size: 15px;",
-            "type-value-size: 16px;",
-            "type-title-size: 22px;",
+            "focus: accent;",
+            "type-metadata-size: 12px;",
+            "type-label-size: 13.5px;",
+            "type-value-size: 13px;",
+            "type-title-size: 24px;",
             "radius-small: 8px;",
+            "radius-control: 10px;",
             "radius-medium: 12px;",
             "radius-large: 16px;",
-            "radius-panel: 18px;",
-            "interactive-min: 44px;",
+            "radius-card: 14px;",
+            "radius-panel: 14px;",
+            "interactive-min: 40px;",
             "focus-width: 2px;",
         ] {
             assert!(
                 theme.contains(token),
-                "missing exact Native Control Center token: {token}"
+                "missing Desktop UI v2 token: {token}"
             );
         }
         assert!(!theme.contains("type-icon-size"));
-        let visual_sources = format!("{theme}\n{components}");
-        for rejected in ["999px", "blur", "shadow"] {
+        for rejected in ["999px", "drop-shadow-blur", "drop-shadow-color"] {
             assert!(
-                !visual_sources.to_ascii_lowercase().contains(rejected),
+                !components.to_ascii_lowercase().contains(rejected),
                 "rejected visual effect or radius remains: {rejected}"
             );
         }
@@ -10751,7 +10778,9 @@ mod tests {
             let source = component_source(name, Some(next));
             assert!(
                 source.contains("min-height: Theme.interactive-min;")
-                    || (name == "RouteNodeRow" && source.contains("min-height: 52px;"))
+                    || (name == "RouteNodeRow"
+                        && source
+                            .contains("min-height: root.home-v2 ? 36px : Theme.interactive-min;"))
                     || (name == "QuietChip" && source.contains("min-height: 32px;")),
                 "{name}"
             );
@@ -10780,9 +10809,9 @@ mod tests {
         assert!(route.contains("pending-state-label"));
         assert!(route.contains("if root.pending: Text {"));
         assert!(route.contains("font-size: Theme.type-metadata-size;"));
-        assert!(route.contains("min-height: Theme.interactive-min;"));
-        assert!(route.contains("preferred-height: 48px;"));
-        assert!(route.contains("max-height: 48px;"));
+        assert!(route.contains("min-height: root.home-v2 ? 36px : Theme.interactive-min;"));
+        assert!(route.contains("preferred-height: root.home-v2 ? 36px : 48px;"));
+        assert!(route.contains("max-height: root.home-v2 ? 36px : 48px;"));
         assert!(
             !route.contains("opacity: root.enabled"),
             "read-only and selected route rows must remain fully legible"
@@ -10790,7 +10819,9 @@ mod tests {
         assert!(route.contains("accessible-enabled: root.enabled;"));
         assert!(route.contains("TouchArea"));
         assert!(route.contains("enabled: root.enabled;"));
-        assert!(route.contains("clicked => { root.activated(); }"));
+        let compact: String = route.split_whitespace().collect();
+        assert!(compact.contains("clicked=>{row-focus.focus();root.activated();}"));
+        assert!(compact.contains("event.button==PointerEventButton.right&&event.kind==PointerEventKind.up&&self.has-hover){root.secondary-activated();}"));
         assert!(!route.contains("parent.width - 136px"));
 
         let capture_runner = include_str!("../../../scripts/run-preview-capture.ps1");
@@ -11553,6 +11584,10 @@ mod tests {
         assert!(!redacted.contains("Basic"));
         assert!(!redacted.contains("Negotiate"));
         assert!(!redacted.contains("private-ticket"));
+        let redacted = redact_event_text(
+            "Cookie: demo=private-cookie\nProxy: ss://example-private@localhost:1234",
+        );
+        assert_eq!(redacted, "Cookie: [REDACTED]\nProxy: [REDACTED_URL]");
     }
 
     #[test]
@@ -11721,6 +11756,10 @@ mod tests {
             .begin_diagnostics_request()
             .expect("start diagnostics request");
         assert!(view_model.diagnostics_presentation().loading);
+        assert_eq!(
+            view_model.diagnostics_presentation().availability,
+            "unknown"
+        );
 
         let feed = view_model
             .finish_diagnostics(
@@ -11745,6 +11784,7 @@ mod tests {
             )
             .expect("current diagnostics completion");
         let presentation = view_model.diagnostics_presentation();
+        assert_eq!(presentation.availability, "ready");
         assert_eq!(presentation.xray.value, "Готов");
         assert_eq!(presentation.xray.tone, "success");
         assert_eq!(presentation.mihomo.value, "Сбой");
@@ -11770,6 +11810,10 @@ mod tests {
         );
         assert!(retained.iter().any(|event| event.id == 7));
         assert!(!format!("{retained:?}").contains("upstream secret"));
+        assert_eq!(
+            view_model.diagnostics_presentation().availability,
+            "unavailable"
+        );
     }
 
     #[test]

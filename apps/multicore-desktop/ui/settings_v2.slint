@@ -1,0 +1,177 @@
+import { Theme } from "theme.slint";
+
+export component SettingsCaption inherits Text {
+    text: "";
+    color: Theme.text-muted;
+    font-size: 12px;
+    font-weight: Theme.weight-semibold;
+    wrap: word-wrap;
+}
+
+export component SettingsLabel inherits VerticalLayout {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> mono: false;
+    in property <bool> warning: false;
+    in property <int> weight: Theme.weight-medium;
+
+    min-width: 0px;
+    horizontal-stretch: 1;
+    alignment: center;
+    spacing: 2px;
+    Text {
+        text: root.label;
+        color: Theme.text-primary;
+        font-size: Theme.type-label-size;
+        font-weight: root.weight;
+        wrap: word-wrap;
+    }
+    if root.description != "": Text {
+        text: root.description;
+        color: root.warning ? Theme.error : Theme.text-muted;
+        font-family: root.mono ? Theme.mono-font-family : Theme.font-family;
+        font-size: Theme.type-metadata-size;
+        wrap: word-wrap;
+    }
+}
+
+export component SettingsDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.hairline;
+}
+
+export component SettingsRow inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> description;
+    in property <bool> mono: false;
+    in property <bool> warning: false;
+    in property <bool> slim: false;
+
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-top: root.slim ? 5px : 9px;
+    padding-bottom: root.slim ? 5px : 9px;
+    spacing: 10px;
+    if root.icon.width > 0: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: root.slim ? 22px : 28px;
+            height: self.width;
+            border-radius: Theme.radius-small;
+            background: root.slim ? Theme.accent-background : Theme.control-surface;
+            Image {
+                width: 15px;
+                height: 15px;
+                source: root.icon;
+                colorize: Theme.accent;
+                accessible-role: none;
+            }
+        }
+    }
+    SettingsLabel {
+        label: root.label;
+        description: root.description;
+        mono: root.mono;
+        warning: root.warning;
+    }
+    @children
+}
+
+component SettingsOption inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> enabled: true;
+    callback activated();
+
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.activated(); } }
+    border-color: Theme.focus;
+    border-width: option-focus.has-focus ? Theme.focus-width : 0px;
+
+    option-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-tab-navigation: true;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.activated();
+                return accept;
+            }
+            return reject;
+        }
+        option-touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.selected ? default : pointer;
+            clicked => { option-focus.focus(); root.activated(); }
+        }
+    }
+    out property <bool> hovered: option-touch.has-hover;
+    out property <bool> focused: option-focus.has-focus;
+}
+
+export component SettingsChoice inherits SettingsOption {
+    in property <string> description;
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 11px;
+    border-color: root.selected || root.focused ? Theme.accent : Theme.line;
+    border-width: root.focused ? Theme.focus-width : 1px;
+    background: root.selected ? Theme.accent-background : root.hovered ? Theme.hover : Theme.connection;
+    height: content.preferred-height;
+
+    content := SettingsLabel {
+        width: parent.width;
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        label: root.label;
+        weight: Theme.weight-bold;
+        description: root.description;
+    }
+}
+
+export struct SettingsSegmentOption { code: string, label: string }
+
+export component SettingsSegment inherits Rectangle {
+    in property <string> label;
+    in property <string> selected;
+    in property <[SettingsSegmentOption]> options;
+    in property <bool> enabled: true;
+    callback changed-to(string);
+
+    width: segment.preferred-width;
+    height: 26px;
+    border-radius: 9px;
+    border-color: Theme.line;
+    border-width: 1px;
+    background: Theme.segmented-background;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+
+    segment := HorizontalLayout {
+        padding: 2px;
+        for option in root.options: SettingsOption {
+            label: option.label;
+            selected: option.code == root.selected;
+            enabled: root.enabled;
+            width: caption.preferred-width + 18px;
+            border-radius: 7px;
+            background: self.selected ? Theme.selected-surface : self.hovered ? Theme.hover : transparent;
+            activated => { root.changed-to(option.code); }
+            caption := Text {
+                text: option.label;
+                color: parent.selected ? Theme.foreground : Theme.text-muted;
+                font-size: 12.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}

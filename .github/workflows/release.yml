@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Numeric release tag, for example v1.1.17
+        description: Numeric release tag, for example v1.0.0
         required: true
         type: string
       publish:
@@ -17,12 +17,17 @@ permissions:
   contents: read
   actions: read
 
+env:
+  REQUESTED_TAG: ${{ inputs.tag }}
+
 concurrency:
-  group: terrieflow-release-${{ inputs.tag }}
+  group: terrieflow-release
   cancel-in-progress: false
 
 jobs:
   prepare:
+    outputs:
+      inventory: ${{ steps.inventory.outputs.digest }}
     runs-on: windows-2022
     timeout-minutes: 90
     permissions:
@@ -40,21 +45,25 @@ jobs:
       - name: Validate requested tag
         shell: pwsh
         run: |
-          if ('${{ inputs.tag }}' -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+          if ($env:GITHUB_REPOSITORY -cne 'Terrieggwp/terrieflow-client' -or
+              $env:GITHUB_REF -cne "refs/tags/$env:REQUESTED_TAG") {
+            throw 'Dispatch from the matching official release tag only'
+          }
+          if ($env:REQUESTED_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
             throw 'Release tags must be numeric: vMAJOR.MINOR.PATCH'
           }
 
       - name: Checkout requested tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify tag, main ancestry, and package version
         shell: pwsh
         run: |
-          $tagCommit = git rev-parse "refs/tags/${{ inputs.tag }}^{commit}"
+          $tagCommit = git rev-parse "refs/tags/$env:REQUESTED_TAG^{commit}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tagCommit = "$tagCommit".Trim()
           if ($tagCommit -cnotmatch '^[0-9a-f]{40}$') {
@@ -63,7 +72,7 @@ jobs:
           $checkedOutCommit = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $checkedOutCommit = "$checkedOutCommit".Trim()
-          if ($checkedOutCommit -cne $tagCommit) {
+          if ($checkedOutCommit -cne $tagCommit -or $tagCommit -cne $env:GITHUB_SHA) {
             throw 'Checked out commit does not match the requested release tag'
           }
           # Release tag must point to a commit contained in main.
@@ -73,7 +82,7 @@ jobs:
           $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$')
           if (-not $match.Success) { throw 'Desktop package version was not found' }
           $version = $match.Groups[1].Value
-          if ('${{ inputs.tag }}' -cne "v$version") { throw 'Tag does not match the desktop version' }
+          if ($env:REQUESTED_TAG -cne "v$version") { throw 'Tag does not match the desktop version' }
           "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Enforce release gate
@@ -178,6 +187,10 @@ jobs:
             -OutputDirectory dist/release `
             -AppVersion $env:APP_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/test-windows-update-candidate.ps1 -PackagePath dist/release/terrieflow-windows-x64 `
+            -InstallerPath dist/release/TerrieFlow-Client-Setup-x64.exe -Version $env:APP_VERSION
+          python scripts/test-windows-update-offline.py dist/release/terrieflow-windows-x64/runtime/multicore-updater.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-test-windows-installed-update.ps1 `
             -InstallerPath dist/release/TerrieFlow-Client-Setup-x64.exe `
             -PackagePath dist/release/terrieflow-windows-x64
@@ -194,6 +207,7 @@ jobs:
           Copy-Item -LiteralPath dist/mihomo/mihomo-source.zip -Destination dist/release/mihomo-source.zip
 
       - name: Create checksums and release notes
+        id: inventory
         shell: pwsh
         run: |
           $assets = @(
@@ -237,6 +251,7 @@ jobs:
             "$hash *$([IO.Path]::GetFileName($asset))"
           }
           $candidateChecksums | Set-Content -LiteralPath dist/release/CANDIDATE-SHA256SUMS.txt -Encoding ascii
+          "digest=$((Get-FileHash dist/release/CANDIDATE-SHA256SUMS.txt -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
 
       - name: Upload verified release candidate
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -268,7 +283,7 @@ jobs:
       - name: Checkout publication scripts
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Download verified release candidate
@@ -278,12 +293,17 @@ jobs:
           path: dist/release
 
       - name: Verify release candidate handoff
+        env:
+          INVENTORY_SHA256: ${{ needs.prepare.outputs.inventory }}
         shell: pwsh
         run: |
           $directory = (Resolve-Path 'dist/release').Path
           $manifestPath = Join-Path $directory 'CANDIDATE-SHA256SUMS.txt'
           if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
             throw 'Release candidate checksum manifest is missing'
+          }
+          if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -cne $env:INVENTORY_SHA256) {
+            throw 'Candidate manifest differs from the prepare job'
           }
           $expectedNames = @(
             'TerrieFlow-Client-Setup-x64.exe',
@@ -294,6 +314,9 @@ jobs:
             'Xray-core-source.zip',
             'mihomo-source.zip'
           )
+          if (@(Get-ChildItem -LiteralPath $directory -Force).Count -ne ($expectedNames.Count + 1)) {
+            throw 'Unexpected candidate inventory'
+          }
           $seen = @{}
           foreach ($line in Get-Content -LiteralPath $manifestPath) {
             if ($line -cnotmatch '^([0-9a-f]{64}) \*([^\\/]+)$') {
@@ -301,7 +324,7 @@ jobs:
             }
             $expectedHash = $Matches[1]
             $name = $Matches[2]
-            if ($name -notin $expectedNames -or $seen.ContainsKey($name)) {
+            if ($name -cnotin $expectedNames -or $seen.ContainsKey($name)) {
               throw "Unexpected or duplicate candidate asset: $name"
             }
             $path = Join-Path $directory $name
@@ -321,31 +344,14 @@ jobs:
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/publish-github-release.ps1 `
             -Repository Terrieggwp/terrieflow-client `
-            -Tag '${{ inputs.tag }}' `
-            -Target main `
-            -Title "TerrieFlow Client ${{ inputs.tag }}" `
+            -Tag $env:REQUESTED_TAG `
+            -Target $env:GITHUB_SHA `
+            -Title "TerrieFlow Client $env:REQUESTED_TAG" `
             -NotesPath dist/release/RELEASE_NOTES.md `
             -AssetManifest dist/release/RELEASE-ASSETS.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Point release.txt at the published version
+      - name: Require separate review of release.txt
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $version = '${{ inputs.tag }}'.Substring(1)
-          $uri = 'https://api.github.com/repos/Terrieggwp/terrieflow-client/contents/release.txt'
-          $headers = @{
-            Authorization = "Bearer $env:GH_TOKEN"
-            Accept = 'application/vnd.github+json'
-            'X-GitHub-Api-Version' = '2022-11-28'
-          }
-          $current = Invoke-RestMethod -Uri "$uri`?ref=main" -Headers $headers
-          $body = @{
-            message = "release: $version"
-            content = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$version`n"))
-            sha = $current.sha
-            branch = 'main'
-          } | ConvertTo-Json
-          Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -Body $body `
-            -ContentType 'application/json; charset=utf-8' | Out-Null
+          "Verify anonymous downloads for $env:REQUESTED_TAG before requesting a separate release.txt PR to main." >> $env:GITHUB_STEP_SUMMARY

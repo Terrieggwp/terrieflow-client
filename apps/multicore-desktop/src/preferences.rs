@@ -9,6 +9,8 @@ pub const PREFERENCES_SCHEMA_VERSION: u32 = 1;
 
 const PREFERENCES_FILE: &str = "preferences.json";
 const PREFERENCES_CORRUPT_FILE: &str = "preferences.corrupt.json";
+const THEME_FILE: &str = "ui-theme.json";
+const THEME_CORRUPT_FILE: &str = "ui-theme.corrupt.json";
 const MAX_PREFERENCES_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,35 @@ pub enum VisiblePage {
     Status,
     Subscriptions,
     Settings,
+}
+
+/// Desktop UI color preference stored separately from the 1.1.17 schema.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl ThemePreference {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "system" => Some(Self::System),
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +107,8 @@ pub struct AppPreferences {
     /// The user picked `language` in Settings: provider headers never change it again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub language_set_by_user: bool,
+    #[serde(skip)]
+    pub theme: ThemePreference,
 }
 
 fn is_default_language(language: &multicore_i18n::Lang) -> bool {
@@ -110,8 +143,8 @@ impl Default for AppPreferences {
             selections_by_profile: BTreeMap::new(),
             ambient_background: true,
             auto_connect_on_startup: false,
-            // First run starts with the icon-only rail.
-            navigation_collapsed: true,
+            // First run uses the labeled v2 rail; returning users keep their saved choice.
+            navigation_collapsed: false,
             announcement_seen: None,
             tun_enabled: true,
             rail_growth: None,
@@ -120,6 +153,7 @@ impl Default for AppPreferences {
             tray_popup_size: None,
             language: multicore_i18n::Lang::Ru,
             language_set_by_user: false,
+            theme: ThemePreference::System,
         }
     }
 }
@@ -144,6 +178,25 @@ impl PreferenceStore {
     }
 
     pub fn load(&self) -> io::Result<AppPreferences> {
+        let mut preferences = self
+            .load_record(PREFERENCES_CORRUPT_FILE, |value: &AppPreferences| {
+                value.schema_version == PREFERENCES_SCHEMA_VERSION
+            })?;
+        let theme_store = Self::at(self.path.with_file_name(THEME_FILE));
+        preferences.theme = theme_store
+            .load_record(THEME_CORRUPT_FILE, |_: &ThemePreference| true)
+            .unwrap_or_else(|error| {
+                eprintln!("theme preference could not be loaded: {error}");
+                ThemePreference::System
+            });
+        Ok(preferences)
+    }
+
+    fn load_record<T: serde::de::DeserializeOwned + Default>(
+        &self,
+        corrupt_name: &str,
+        valid: impl FnOnce(&T) -> bool,
+    ) -> io::Result<T> {
         reject_parent_components(&self.path)?;
         let Some(parent) = self.path.parent() else {
             return Err(io::Error::new(
@@ -155,7 +208,7 @@ impl PreferenceStore {
         match fs::symlink_metadata(&self.path) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(AppPreferences::default());
+                return Ok(T::default());
             }
             Err(error) => return Err(error),
         }
@@ -163,14 +216,14 @@ impl PreferenceStore {
         let mut file = match open_secure_file(&self.path, false) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(AppPreferences::default());
+                return Ok(T::default());
             }
             Err(error) => return Err(error),
         };
         if file.metadata()?.len() > MAX_PREFERENCES_BYTES {
             drop(file);
-            self.quarantine(parent)?;
-            return Ok(AppPreferences::default());
+            self.quarantine(parent, corrupt_name)?;
+            return Ok(T::default());
         }
         let mut raw = Vec::new();
         Read::by_ref(&mut file)
@@ -178,14 +231,14 @@ impl PreferenceStore {
             .read_to_end(&mut raw)?;
         drop(file);
         if raw.len() as u64 > MAX_PREFERENCES_BYTES {
-            self.quarantine(parent)?;
-            return Ok(AppPreferences::default());
+            self.quarantine(parent, corrupt_name)?;
+            return Ok(T::default());
         }
-        match serde_json::from_slice::<AppPreferences>(&raw) {
-            Ok(value) if value.schema_version == PREFERENCES_SCHEMA_VERSION => Ok(value),
+        match serde_json::from_slice::<T>(&raw) {
+            Ok(value) if valid(&value) => Ok(value),
             Ok(_) | Err(_) => {
-                self.quarantine(parent)?;
-                Ok(AppPreferences::default())
+                self.quarantine(parent, corrupt_name)?;
+                Ok(T::default())
             }
         }
     }
@@ -194,13 +247,24 @@ impl PreferenceStore {
     /// say why settings were not saved; the OS error code stays reachable through
     /// [`raw_os_error`].
     pub fn save(&self, value: &AppPreferences) -> io::Result<()> {
-        reject_parent_components(&self.path).map_err(at_step("check path"))?;
         if value.schema_version != PREFERENCES_SCHEMA_VERSION {
             return Err(at_step("check schema")(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unsupported preferences schema",
             )));
         }
+        self.save_record(value)?;
+        let theme_store = Self::at(self.path.with_file_name(THEME_FILE));
+        let saved_theme =
+            theme_store.load_record(THEME_CORRUPT_FILE, |_: &ThemePreference| true)?;
+        if saved_theme != value.theme {
+            theme_store.save_record(&value.theme)?;
+        }
+        Ok(())
+    }
+
+    fn save_record(&self, value: &impl Serialize) -> io::Result<()> {
+        reject_parent_components(&self.path).map_err(at_step("check path"))?;
         let parent = self.path.parent().ok_or_else(|| {
             at_step("check path")(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -240,8 +304,8 @@ impl PreferenceStore {
         result
     }
 
-    fn quarantine(&self, parent: &Path) -> io::Result<()> {
-        let quarantine = parent.join(PREFERENCES_CORRUPT_FILE);
+    fn quarantine(&self, parent: &Path, corrupt_name: &str) -> io::Result<()> {
+        let quarantine = parent.join(corrupt_name);
         reject_existing_reparse(&quarantine, false)?;
         atomic_replace(&self.path, &quarantine)?;
         sync_directory(parent)
@@ -693,7 +757,7 @@ mod tests {
 
     use super::{
         AppPreferences, PREFERENCES_SCHEMA_VERSION, PreferenceStore, RailGrowthPreference,
-        TrayPopupSizePreference, VisiblePage, WindowBounds,
+        ThemePreference, TrayPopupSizePreference, VisiblePage, WindowBounds,
     };
 
     #[test]
@@ -746,6 +810,7 @@ mod tests {
             }),
             language: multicore_i18n::Lang::En,
             language_set_by_user: true,
+            theme: ThemePreference::Light,
         };
 
         store.save(&expected).unwrap();
@@ -774,7 +839,7 @@ mod tests {
                 selections_by_profile: BTreeMap::new(),
                 ambient_background: true,
                 auto_connect_on_startup: false,
-                navigation_collapsed: true,
+                navigation_collapsed: false,
                 announcement_seen: None,
                 tun_enabled: true,
                 rail_growth: None,
@@ -783,6 +848,7 @@ mod tests {
                 tray_popup_size: None,
                 language: multicore_i18n::Lang::Ru,
                 language_set_by_user: false,
+                theme: ThemePreference::System,
             }
         );
     }
@@ -792,6 +858,35 @@ mod tests {
         let raw = serde_json::to_string(&AppPreferences::default()).unwrap();
         assert!(!raw.contains("appimage_handoff_seen"));
         assert!(!raw.contains("service_offer_dismissed"));
+        assert!(!raw.contains("theme"));
+    }
+
+    #[test]
+    fn theme_preference_is_backward_compatible_and_round_trips() {
+        let old = br#"{"schema_version":1,"ambient_background":true}"#;
+        let loaded: AppPreferences = serde_json::from_slice(old).unwrap();
+        assert_eq!(loaded.theme, ThemePreference::System);
+
+        let selected = AppPreferences {
+            theme: ThemePreference::Dark,
+            ..AppPreferences::default()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let store = PreferenceStore::at(root.path().join("preferences.json"));
+        store.save(&selected).unwrap();
+        let saved = fs::read_to_string(store.path()).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert!(saved.get("theme").is_none());
+        let theme_path = root.path().join(super::THEME_FILE);
+        let saved_theme: ThemePreference =
+            serde_json::from_slice(&fs::read(&theme_path).unwrap()).unwrap();
+        assert_eq!(saved_theme, ThemePreference::Dark);
+        assert_eq!(store.load().unwrap().theme, ThemePreference::Dark);
+        store.save(&AppPreferences::default()).unwrap();
+        let saved_theme: ThemePreference =
+            serde_json::from_slice(&fs::read(&theme_path).unwrap()).unwrap();
+        assert_eq!(saved_theme, ThemePreference::System);
+        assert_eq!(store.load().unwrap().theme, ThemePreference::System);
     }
 
     #[test]

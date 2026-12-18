@@ -3,11 +3,12 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$PackagePath,
     [string]$OutputDirectory = 'dist\release',
-    [string]$AppVersion = '1.1.17',
+    [string]$AppVersion = '1.0.0',
     [string]$CompilerPath,
     # x64 (default), x86 or arm64; the payload must be the package built for the same flavour.
     [ValidateSet('x64', 'x86', 'arm64')]
     [string]$Architecture = 'x64',
+    [switch]$InternalTest,
     [switch]$ValidateOnly
 )
 
@@ -131,6 +132,9 @@ function Resolve-Compiler {
 if ($AppVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
     throw 'AppVersion must be a numeric major.minor.patch version'
 }
+if ($InternalTest -and $Architecture -ne 'x64') {
+    throw 'InternalTest is only supported for the Windows x64 control build'
+}
 if (-not (Test-Path -LiteralPath $DefinitionPath -PathType Leaf)) {
     throw "Installer definition is missing: $DefinitionPath"
 }
@@ -157,6 +161,7 @@ $output = Get-FullPath $OutputDirectory
 Assert-NoReparseAncestor $output
 if (-not (Test-Path -LiteralPath $output)) { New-Item -ItemType Directory -Path $output | Out-Null }
 $installerName = "TerrieFlow-Client-Setup-$Architecture.exe"
+if ($InternalTest) { $installerName = 'TerrieFlow-Client-Setup-x64-Test.exe' }
 $finalPath = Join-Path $output $installerName
 if (Test-Path -LiteralPath $finalPath) { throw "Refusing to overwrite existing installer: $finalPath" }
 
@@ -172,6 +177,7 @@ try {
         '/Qp',
         $DefinitionPath
     )
+    if ($InternalTest) { $arguments = @('/DInternalTest=1') + $arguments }
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
     $builtPath = Join-Path $temporaryOutput $installerName

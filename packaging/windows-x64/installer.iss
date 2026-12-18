@@ -19,7 +19,14 @@
   #error Arch must be x64, x86 or arm64
 #endif
 
-#define AppName "TerrieFlow Client"
+#ifdef InternalTest
+  #if Arch != "x64"
+    #error InternalTest is only supported for the Windows x64 control build
+  #endif
+  #define AppName "TerrieFlow Client (Test)"
+#else
+  #define AppName "TerrieFlow Client"
+#endif
 #define AppPublisher "TerrieFlow"
 #define AppExeName "TerrieFlow.exe"
 
@@ -47,7 +54,11 @@ UsePreviousLanguage=no
 #if Arch == "x64"
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#ifdef InternalTest
+OutputBaseFilename=TerrieFlow-Client-Setup-x64-Test
+#else
 OutputBaseFilename=TerrieFlow-Client-Setup-x64
+#endif
 #elif Arch == "arm64"
 ; Same AppId, folders and 64-bit uninstall entry as x64, so on Windows on ARM it replaces an
 ; (emulated) x64 install in place. ARM64 Windows only: an x64 or x86 PC refuses this installer.
@@ -97,6 +108,14 @@ english.PrivilegesRequiredOverrideCurrentUserRecommended=No service
 
 ; Every text of this script, in both languages; [Code] reads them with CustomMessage.
 [CustomMessages]
+#ifdef InternalTest
+russian.TestReplace=Тестовая сборка заменит установленный TerrieFlow {#AppVersion}. Подписки, авторизация и настройки сохранятся. Продолжайте только в изолированной Windows со снимком для отката. Заменить установленную копию?
+english.TestReplace=This test build will replace the installed TerrieFlow {#AppVersion}. Subscriptions, sign-in and settings will be kept. Continue only in an isolated Windows environment with a rollback snapshot. Replace the installed copy?
+russian.TestReplaceRejected=Замена установленной копии требует явного подтверждения в мастере. Установка остановлена.
+english.TestReplaceRejected=Replacing the installed copy requires explicit confirmation in the wizard. Setup has stopped.
+russian.TestConflict=Тестовый установщик обнаружил несовместимую или неопознанную установку либо службу. Используйте чистую Windows или обновляйте {#AppVersion} x64 в том же режиме установки и каталоге.
+english.TestConflict=Setup found an incompatible or unrecognized installation or service. Use clean Windows or update {#AppVersion} x64 using the same installation mode and location.
+#endif
 russian.ShortcutsGroup=Ярлыки:
 english.ShortcutsGroup=Icons:
 russian.DesktopIconTask=Создать ярлык на рабочем столе
@@ -147,7 +166,14 @@ english.ForeignMultiCoreFound=An installation in the MultiCore folder could not 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIconTask}"; GroupDescription: "{cm:ShortcutsGroup}"; Flags: unchecked
 Name: "autostart"; Description: "{cm:AutostartTask}"; GroupDescription: "{cm:AutostartGroup}"; Flags: unchecked
+#ifndef InternalTest
+  #if AppVersion != "1.0.0"
+    #define AllowCleanData
+  #endif
+#endif
+#ifdef AllowCleanData
 Name: "cleandata"; Description: "{cm:CleanDataTask}"; GroupDescription: "{cm:DataGroup}"; Flags: unchecked
+#endif
 
 [Files]
 Source: "{#PayloadDir}\*"; DestDir: "{app}\current"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -184,7 +210,11 @@ Root: HKA; Subkey: "Software\Classes\multicore\DefaultIcon"; ValueType: string; 
 Root: HKA; Subkey: "Software\Classes\multicore\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\current\{#AppExeName}"" ""%1"""
 
 [Run]
+#ifdef InternalTest
+Filename: "{app}\current\{#AppExeName}"; Description: "{cm:LaunchApp}"; WorkingDir: "{app}\current"; Flags: postinstall shellexec skipifsilent unchecked
+#else
 Filename: "{app}\current\{#AppExeName}"; Description: "{cm:LaunchApp}"; WorkingDir: "{app}\current"; Flags: postinstall shellexec skipifsilent
+#endif
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.multicore-previous-*"
@@ -985,8 +1015,92 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   { Service mode has exactly one allowed location. }
+#ifdef InternalTest
+  Result := PageID = wpSelectDir;
+#else
   Result := (PageID = wpSelectDir) and IsAdminInstallMode;
+#endif
 end;
+
+#ifdef InternalTest
+const
+  TestServiceKey = 'SYSTEM\CurrentControlSet\Services\MultiCore';
+
+function TestOwnsService: Boolean;
+var
+  ImagePath: String;
+begin
+  Result := RegQueryStringValue(HKLM, TestServiceKey, 'ImagePath', ImagePath) and
+    (CompareText(ImagePath, '"' + ServiceBinaryPath + '" --service') = 0);
+end;
+
+function TestExistingX64(const Root: Integer; const Key, InstallDir: String): Boolean;
+var
+  InstalledVersion: String;
+  Manifest: AnsiString;
+begin
+  Result := RegQueryStringValue(Root, Key, 'DisplayVersion', InstalledVersion) and
+    (InstalledVersion = '{#AppVersion}') and
+    (LegacyEntryUninstaller(Root, Key, InstallDir, True) <> '') and
+    FileExists(InstallDir + '\current\{#AppExeName}') and
+    LoadStringFromFile(InstallDir + '\current\versions.json', Manifest) and
+    (Pos('"platform": "windows-x64"', Manifest) > 0);
+end;
+
+function CheckInternalTestInstall: String;
+var
+  ServiceDir, UserDir, TargetDir, UserUninstallKey: String;
+  UserRoot: Integer;
+  MachinePresent, UserPresent, ServicePresent: Boolean;
+begin
+  Result := CustomMessage('TestConflict');
+  ServiceDir := ServiceInstallDir;
+  UserDir := PerUserInstallDir;
+  if UserDir = '' then
+    exit;
+  UserRoot := UserHiveRoot;
+  UserUninstallKey := UserHiveKey(UninstallKey);
+  if IsAdminInstallMode then
+    TargetDir := ServiceDir
+  else
+    TargetDir := UserDir;
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')), TargetDir) <> 0 then
+    exit;
+
+  { The internal build does not migrate legacy folders, architectures, or install modes. }
+  if RegKeyExists(HKLM32, UninstallKey) or
+     FileExists(ExpandConstant('{commonpf32}\TerrieFlow\current\TerrieFlow.exe')) or
+     (LegacyServiceUninstaller <> '') or (LegacyPerUserUninstaller <> '') or ForeignLegacyInstallPresent then
+    exit;
+  MachinePresent := RegKeyExists(HKLM64, UninstallKey) or DirExists(ServiceDir);
+  UserPresent := RegKeyExists(UserRoot, UserUninstallKey) or DirExists(UserDir);
+  ServicePresent := RegKeyExists(HKLM, TestServiceKey);
+  if IsAdminInstallMode then
+  begin
+    if UserPresent or (ServicePresent and ((not MachinePresent) or (not TestOwnsService))) then
+      exit;
+    if MachinePresent and (not TestExistingX64(HKLM64, UninstallKey, TargetDir)) then
+      exit;
+  end
+  else
+  begin
+    if MachinePresent or ServicePresent then
+      exit;
+    if UserPresent and (not TestExistingX64(UserRoot, UserUninstallKey, TargetDir)) then
+      exit;
+  end;
+
+  if MachinePresent or UserPresent then
+  begin
+    Result := CustomMessage('TestReplaceRejected');
+    if WizardSilent then
+      exit;
+    if SuppressibleMsgBox(CustomMessage('TestReplace'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES then
+      exit;
+  end;
+  Result := '';
+end;
+#endif
 
 procedure LaunchAfterSilentMigration;
 var
@@ -1002,6 +1116,11 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+#ifdef InternalTest
+  Result := CheckInternalTestInstall;
+  if Result <> '' then
+    exit;
+#endif
   { Never replace a 64-bit install with the 32-bit flavour. }
   if X64InstallPresent then
   begin
@@ -1058,8 +1177,10 @@ begin
       StopService;
       RemovePerUserCopy;
     end;
+#ifdef AllowCleanData
     if WizardIsTaskSelected('cleandata') and (UserLocalAppData <> '') then
       SafeDelTree(UserLocalAppData + '\MultiCore');
+#endif
   end;
   if CurStep = ssPostInstall then
   begin
@@ -1071,7 +1192,9 @@ begin
     end
     else if MoveAutostartFromServiceInstall then
       RegWriteStringValue(HKEY_CURRENT_USER, RunKey, 'MultiCore', AutostartCommand);
+#ifndef InternalTest
     LaunchAfterSilentMigration;
+#endif
   end;
 end;
 
@@ -1093,14 +1216,25 @@ begin
       { The user signed in here, not the account that elevated this uninstaller. }
       DeleteAutostartValue(UserHiveRoot, UserHiveKey(RunKey));
       DeleteUserProtocolHandler;
-      RunTool(ExpandConstant('{sys}\net.exe'), 'stop ' + ServiceName);
-      RunSc('delete ' + ServiceName);
+#ifdef InternalTest
+      if TestOwnsService then
+      begin
+#endif
+        RunTool(ExpandConstant('{sys}\net.exe'), 'stop ' + ServiceName);
+        RunSc('delete ' + ServiceName);
+#ifdef InternalTest
+      end;
+#endif
     end;
+#ifndef InternalTest
     if (not UninstallSilent) and
        (SuppressibleMsgBox(CustomMessage('DeleteDataPrompt'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) and
        (UserLocalAppData <> '') then
       SafeDelTree(UserLocalAppData + '\MultiCore');
+#endif
   end;
+#ifndef InternalTest
   if (CurUninstallStep = usPostUninstall) and IsServiceInstall then
     SafeDelTree(ExpandConstant('{commonappdata}\MultiCore'));
+#endif
 end;

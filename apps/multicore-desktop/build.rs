@@ -64,14 +64,27 @@ fn main() {
         .display()
         .to_string()
         .replace('\\', "/");
+    if std::env::var_os("CARGO_FEATURE_PREVIEW_RENDER").is_some() {
+        slint_build::compile_with_output_path(
+            manifest_dir.join("ui/desktop_v2_preview.slint"),
+            output_dir.join("desktop_v2_preview.rs"),
+            slint_build::CompilerConfiguration::new().with_style("fluent".into()),
+        )
+        .expect("failed to compile the Desktop UI v2 preview");
+    }
+    println!("cargo:rerun-if-changed=ui/desktop_v2_preview.slint");
     let check_source = format!(
-        r#"import {{ PrimaryAction, QuietChip, RouteNodeRow }} from "{components_path}";
+        r#"import {{ PrimaryAction, QuietChip, RouteNodeRow, V2Button, V2Pill, V2Surface, V2Toggle }} from "{components_path}";
 export component ComponentCheck inherits Window {{
     preferred-width: 480px;
     preferred-height: 720px;
     PrimaryAction {{ label: "Подключить"; state-label: "Подключить профиль"; }}
     QuietChip {{ label: "Автовыбор"; selected: true; }}
     RouteNodeRow {{ label: "Новосибирск"; trailing-text: "42 мс"; pending: true; }}
+    V2Surface {{ selected: true; }}
+    V2Button {{ label: "Подключить"; tone: "primary"; }}
+    V2Pill {{ label: "Активна"; tone: "success"; }}
+    V2Toggle {{ label: "Системная тема"; checked: true; }}
 }}
 "#,
     );
@@ -83,10 +96,9 @@ export component ComponentCheck inherits Window {{
         check_input,
         output_dir.join("multicore_components_check.rs"),
         slint_build::CompilerConfiguration::new()
-            // The app is dark-only; the plain "fluent" style follows the OS
-            // color scheme and drew white LineEdits/scrollbars on a light
-            // Windows theme.
-            .with_style("fluent-dark".into())
+            // Desktop UI v2 drives Fluent's Palette at runtime for system,
+            // dark and light preferences.
+            .with_style("fluent".into())
             .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles),
     )
     .expect("failed to validate the MultiCore component library");
@@ -119,10 +131,9 @@ export component ComponentCheck inherits Window {{
     slint_build::compile_with_config(
         "ui/app.slint",
         slint_build::CompilerConfiguration::new()
-            // The app is dark-only; the plain "fluent" style follows the OS
-            // color scheme and drew white LineEdits/scrollbars on a light
-            // Windows theme.
-            .with_style("fluent-dark".into())
+            // Desktop UI v2 drives Fluent's Palette at runtime for system,
+            // dark and light preferences.
+            .with_style("fluent".into())
             .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles)
             .with_bundled_translations(manifest_dir.join("translations"))
             .with_default_translation_context(slint_build::DefaultTranslationContext::None),

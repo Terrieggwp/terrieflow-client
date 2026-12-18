@@ -1,6 +1,6 @@
 # TerrieFlow Client roadmap
 
-## First public beta gate
+## First public beta gate for 1.0.0
 
 - [x] TerrieFlow branding, transparent application icon, and active/inactive tray icons;
 - [x] Telegram and email/password authorization;
@@ -10,10 +10,15 @@
 - [x] official update source and TerrieFlow artifact names;
 - [x] orange high-latency state distinct from red errors;
 - [ ] sanitized current screenshots captured from the final candidate;
-- [ ] clean-machine install/uninstall check;
-- [ ] real update from the previously published version, including rollback/failure evidence;
+- [ ] [clean installation, 1.1.17 migration and uninstall tests](windows-1.0.0-validation.md) in both scopes.
+- [ ] installed-update smoke on a disposable machine and offline rollback evidence.
 - [ ] Authenticode signing (not required for the first beta, but warning must remain visible);
-- [ ] explicit approval to make the repository/release public.
+- [ ] explicit owner approval for the first public release.
+
+## After first publication
+
+- Verify anonymous downloads and release metadata before a separate update hint PR.
+- Test real 1.0.0 to 1.0.1 migration only after a separately approved subsequent release.
 
 ## After beta
 

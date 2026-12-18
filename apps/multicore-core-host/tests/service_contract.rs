@@ -1807,6 +1807,11 @@ mod windows_pipe_server {
 
     #[test]
     fn a_rejected_client_is_told_and_never_reaches_the_loop() {
+        check_refusal(Duration::ZERO);
+        check_refusal(Duration::from_millis(100));
+    }
+
+    fn check_refusal(read_delay: Duration) {
         let name = unique_name();
         let service = Arc::new(Mutex::new(ServiceLoop::new(FakeCores::default())));
         let verifier = Arc::new(|_pipe: windows_sys::Win32::Foundation::HANDLE| {
@@ -1818,8 +1823,17 @@ mod windows_pipe_server {
             thread::spawn(move || serve_with(&name, TEST_SDDL, service, verifier, stop).unwrap())
         };
         let intruder = connect_to_server(&name);
+        write_frame(
+            intruder.as_raw_handle(),
+            encode_service_frame(&ServiceCommand::Prepare { generation_id: 1 }).unwrap(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        // Exercise the refusal even when the client is descheduled between write and read.
+        thread::sleep(read_delay);
+        let frame = read_message(intruder.as_raw_handle(), Duration::from_secs(5)).unwrap();
         assert_eq!(
-            request(&intruder, &ServiceCommand::Prepare { generation_id: 1 }),
+            decode_service_frame::<ServiceResponse>(&frame).unwrap(),
             ServiceResponse::Error {
                 code: BrokerErrorCode::AuthenticationFailed
             }
@@ -2017,6 +2031,11 @@ mod updates {
 
     #[test]
     fn only_newer_release_versions_are_accepted() {
+        assert_eq!(plan_update("1.0.0", "1.0.1"), Ok(()));
+        assert_eq!(
+            plan_update("1.1.17", "1.0.0"),
+            Err(BrokerErrorCode::InvalidRequest)
+        );
         assert_eq!(plan_update("1.1.0", "1.1.1"), Ok(()));
         assert_eq!(plan_update("1.1.0", "2.0.0"), Ok(()));
         assert_eq!(
