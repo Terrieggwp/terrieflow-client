@@ -11,12 +11,12 @@
 | Unsupported platforms mistaken for releases | Windows x64-only workflow and documentation | qualify each platform before advertising it |
 | Stale screenshots or private data | screenshot checklist | capture sanitized images from final candidate |
 
-## Windows x64 1.0.1 • Open release decisions
+## Windows x64 1.0.2 • Open release decisions
 
-- The local 1.0.1 candidate contains the same Mihomo and Xray executables
-  as the published 1.0.0 ZIP. The EasyTier findings below remain open.
+- The local 1.0.2 candidate contains the same Mihomo and Xray executables
+  as the published 1.0.1 ZIP. The EasyTier findings below remain open.
   Before publication, complete the dependency review or record a separate
-  release-owner decision for 1.0.1. The previous acceptance has expired.
+  release-owner decision for 1.0.2. Acceptance for 1.0.1 does not carry over.
   Confirmed critical impact on the public client blocks release.
 - The updater still uses zip 6.0.0. Windows builds enable Deflate, without
   AES or legacy compression features. The updater reads entries by index
@@ -28,9 +28,14 @@
   and [streaming](https://rustsec.org/advisories/RUSTSEC-2026-0548.html)
   advisories whenever the feature set or reader changes. Track a separate
   upgrade with malicious archive, installation and rollback tests.
-- Validate the installed 1.0.0 to 1.0.1 transition in an isolated Windows
+- Validate both the public and Local Hotfix 1.0.1 to 1.0.2 transitions in an isolated Windows
   environment before rollout. Keep the optional data cleanup task off.
   Check credentials, active profile, route, settings and service startup.
+- Public 1.0.1 can still choose the wrong updater for the first hop.
+  Keep a verified installer available. Validate the service path from the
+  Local Hotfix before changing the update hint.
+- No trusted guest entitlement transport is enabled. Keep paid modes
+  unconfirmed for unverified subscriptions. Authenticode remains absent.
 
 ## Windows x64 1.0.0 • Deferred EasyTier dependency update
 
