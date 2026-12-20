@@ -40,6 +40,7 @@ mod single_instance;
 mod slint_catalog_tests;
 mod tray;
 mod troubleshoot;
+mod update_route;
 mod updater;
 mod view_model;
 #[cfg(windows)]
@@ -2348,13 +2349,6 @@ fn wire_periodic_update_check(
     timer
 }
 
-/// Whether an update is installed by the always-ready service instead of this process: the
-/// service install lives in Program Files, which the desktop cannot write. Windows only;
-/// Linux packages are updated by the package manager.
-fn update_through_service(service_mode: bool) -> bool {
-    cfg!(windows) && service_mode
-}
-
 /// Starts an update run of the offered release, in one step under the lock: a second press
 /// (or a retry while one runs) finds no available release and never starts a second download.
 fn begin_update_download(state: &Mutex<UpdateState>) -> Option<GitHubRelease> {
@@ -2440,7 +2434,7 @@ fn stage_through_service(
     let result = client
         .stage_update_via_service(&release.version().to_string())
         .map(|()| ReadyPackage::Service)
-        .map_err(|error| error.to_string());
+        .map_err(update_route::service_error);
     done.store(true, Ordering::Release);
     result
 }
@@ -2557,11 +2551,17 @@ fn start_update_install(
             let (weak, state) = (weak.clone(), state.clone());
             move |stage| report_update_stage(&weak, &state, stage)
         };
-        let result = if update_through_service(service_mode) {
-            stage_through_service(client, &release, report)
-        } else {
-            updater::download_and_verify(&release, report).map(ReadyPackage::Local)
-        };
+        // StageUpdate opens a fresh authenticated service channel via the daemon.
+        // A stale negative probe must neither skip this attempt nor select Local.
+        let result = update_route::select(Some(service_mode)).and_then(|route| match route {
+            update_route::Route::Service => stage_through_service(client, &release, report),
+            update_route::Route::Local => {
+                updater::download_and_verify(&release, report).map(ReadyPackage::Local)
+            }
+        });
+        if result.is_err() {
+            update_route::log("operation=stage result=failed");
+        }
         let _ = slint::invoke_from_event_loop(move || match result {
             Ok(package) => {
                 advance_update(&weak, &state, UpdateStage::Installing);
@@ -2659,12 +2659,22 @@ fn apply_ready_update(
     thread::spawn(move || {
         let ReadyUpdate { release, package } = ready;
         let result = match package {
-            ReadyPackage::Local(staged) => updater::start_apply(&release, &staged),
+            ReadyPackage::Local(staged) => update_route::recheck(update_route::Route::Local)
+                .and_then(|()| updater::start_apply(&release, &staged)),
             // The service re-checks the staged archive and installs it without downloading.
-            ReadyPackage::Service => client
-                .update_via_service(&release.version().to_string())
-                .map_err(|error| error.to_string()),
+            ReadyPackage::Service => {
+                update_route::recheck(update_route::Route::Service).and_then(|()| {
+                    client
+                        .update_via_service(&release.version().to_string())
+                        .map_err(update_route::service_error)
+                })
+            }
         };
+        update_route::log(if result.is_ok() {
+            "operation=handoff result=accepted"
+        } else {
+            "operation=handoff result=failed"
+        });
         finish_update_install(weak, state, release, result);
     });
 }
@@ -2691,6 +2701,12 @@ fn run_update_check(
         .available_release()
         .map(|release| release.version());
     thread::spawn(move || {
+        // A read-only route diagnostic also works when already up to date.
+        #[cfg(windows)]
+        if manual {
+            let probe = model.lock().expect("view model lock").service_mode();
+            let _ = update_route::select(Some(probe));
+        }
         // Nothing new (rate limited, or the API fallback is not due): keep what was shown.
         let result = match updater::check_latest(manual, known) {
             updater::CheckOutcome::State(state) => updater::with_pending_install_failure(state),
@@ -7543,8 +7559,7 @@ mod window_tests {
         preference_save_error, ready_update_step, reduced_motion_from_client_area_animation,
         retry_delay_after_failure, route_hints_apply_to, runtime_allows_update, scale_factor_milli,
         shell_active_after_native_minimize_change, startup_should_connect, update_check_due,
-        update_confirm_plan, update_install_intent, update_through_service, visible_page_from_name,
-        visible_page_name,
+        update_confirm_plan, update_install_intent, visible_page_from_name, visible_page_name,
     };
     use crate::daemon::test_support::MockDaemonClient;
     use crate::daemon::{
@@ -8427,8 +8442,10 @@ mod window_tests {
 
     #[test]
     fn a_service_install_is_updated_by_the_service() {
-        assert_eq!(update_through_service(true), cfg!(windows));
-        assert!(!update_through_service(false));
+        assert!(
+            !include_str!("main.rs")
+                .contains(concat!("if update_through_", "service(service_mode)"))
+        );
         let rust = include_str!("main.rs");
         let install = rust
             .split("fn start_update_install(")
@@ -8437,7 +8454,9 @@ mod window_tests {
             .expect("update install");
         for required in [
             "model.service_mode()",
-            "update_through_service(service_mode)",
+            "update_route::select(Some(service_mode))",
+            "update_route::Route::Service =>",
+            "update_route::Route::Local =>",
             "stage_through_service(client, &release, report)",
             "updater::download_and_verify(&release, report)",
             "begin_update_download(&state)",
@@ -8457,6 +8476,29 @@ mod window_tests {
         assert!(stage.contains(".service_update_progress()"));
         assert!(stage.contains("done.store(true"));
         assert!(!stage.contains(".update_via_service("));
+    }
+
+    #[test]
+    fn update_service_unavailable_and_daemon_error_do_not_stage_a_local_package() {
+        use multicore_release::{GitHubRelease, WindowsArch};
+        let release = GitHubRelease::parse_for_arch(br#"{
+            "tag_name":"v9.0.0",
+            "html_url":"https://github.com/Terrieggwp/terrieflow-client/releases/tag/v9.0.0",
+            "assets":[{
+                "name":"TerrieFlow-Client-windows-x64.zip",
+                "browser_download_url":"https://github.com/Terrieggwp/terrieflow-client/releases/download/v9.0.0/TerrieFlow-Client-windows-x64.zip",
+                "size":1234,
+                "digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }]
+        }"#, WindowsArch::X64)
+        .unwrap();
+        let client = Arc::new(MockDaemonClient::ready());
+        let result = super::stage_through_service(client, &release, |_| {});
+        assert!(matches!(result,Err(message) if message.contains("TerrieFlow")));
+        let transport = crate::daemon::DaemonError::new("sensitive transport details");
+        let failure = super::update_route::service_error(transport);
+        assert!(failure.contains("TerrieFlow"));
+        assert!(!failure.contains("sensitive"));
     }
 
     #[test]
