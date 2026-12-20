@@ -2533,7 +2533,7 @@ msgid "Доступно начиная с тарифа Premium"
 msgstr "Available with Premium or higher"
 
 msgid "Не удалось определить доступные режимы по подписке."
-msgstr "Could not determine which modes are available for this subscription."
+msgstr "Could not determine modes for this subscription."
 
 msgid "Проверяем доступ…"
 msgstr "Checking access…"
