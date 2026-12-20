@@ -2528,3 +2528,21 @@ msgstr "Switching route…"
 
 msgid "Защищено"
 msgstr "Protected"
+
+msgid "Доступно начиная с тарифа Premium"
+msgstr "Available with Premium or higher"
+
+msgid "Доступ не подтверждён. Обновите данные аккаунта."
+msgstr "Access unconfirmed. Refresh your account."
+
+msgid "Проверяем доступ…"
+msgstr "Checking access…"
+
+msgid "Режим недоступен. Выберите другой режим или страну."
+msgstr "Mode unavailable. Choose a different mode or country."
+
+msgid "Режим недоступен"
+msgstr "Mode unavailable"
+
+msgid "Доступ не подтверждён"
+msgstr "Access unconfirmed"

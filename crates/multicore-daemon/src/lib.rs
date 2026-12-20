@@ -1171,6 +1171,12 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         request: ImportSubscriptionRequest,
     ) -> Result<StatusDto, BackendError>;
+    async fn match_subscription_source(
+        &self,
+        _source: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Err(BackendError::new())
+    }
     async fn refresh_subscription(&self) -> Result<StatusDto, BackendError> {
         Err(BackendError::new())
     }
@@ -1946,27 +1952,48 @@ fn profile_not_found() -> ApiError {
     )
 }
 
+// The read-only form deliberately has NO "url" field. Older daemons reject
+// it as an invalid import rather than fetching or activating a subscription.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SubscriptionImportBody {
+    Match { match_source: String },
+    Import { url: String },
+}
+
 async fn import_subscription(
     State(state): State<AppState>,
-    payload: Result<Json<ImportSubscriptionRequest>, JsonRejection>,
-) -> Result<Json<StatusDto>, ApiError> {
+    payload: Result<Json<SubscriptionImportBody>, JsonRejection>,
+) -> Result<Response, ApiError> {
     let Json(request) = payload.map_err(ApiError::from_json_rejection)?;
-    if request.url.trim().is_empty() {
+    let source = match &request {
+        SubscriptionImportBody::Match { match_source } => match_source,
+        SubscriptionImportBody::Import { url } => url,
+    };
+    if source.trim().is_empty() {
         return Err(ApiError::bad_request(
             "Ссылка подписки пуста. Укажите URL и повторите попытку.",
         ));
     }
-    state
-        .backend
-        .import_subscription(request)
-        .await
-        .map(Json)
-        .map_err(|error| {
-            profile_api_error(
-                error,
-                "Не удалось импортировать подписку. Проверьте ссылку и повторите попытку.",
-            )
-        })
+    match request {
+        SubscriptionImportBody::Match { match_source } => state
+            .backend
+            .match_subscription_source(match_source.trim())
+            .await
+            .map(|id| Json(id).into_response())
+            .map_err(|error| profile_api_error(error, "Не удалось проверить источник подписки.")),
+        SubscriptionImportBody::Import { url } => state
+            .backend
+            .import_subscription(ImportSubscriptionRequest { url })
+            .await
+            .map(|status| Json(status).into_response())
+            .map_err(|error| {
+                profile_api_error(
+                    error,
+                    "Не удалось импортировать подписку. Проверьте ссылку и повторите попытку.",
+                )
+            }),
+    }
 }
 
 async fn refresh_subscription(
@@ -5815,6 +5842,16 @@ where
         }
     }
 
+    async fn match_subscription_source(
+        &self,
+        source: &str,
+    ) -> Result<Option<String>, BackendError> {
+        let _operation = self.operation.lock().await;
+        run_blocking(|| self.store.find_exact_source(source))
+            .map(|found| found.map(|id| id.as_str().to_owned()))
+            .map_err(|_| BackendError::new())
+    }
+
     async fn list_subscriptions(&self) -> Result<SubscriptionListDto, BackendError> {
         self.subscription_list_dto()
             .map_err(BackendError::from_profile_mutation)
@@ -7238,6 +7275,20 @@ impl Backend for MemoryBackend {
             state.connection = ConnectionState::Ready;
         }
         Ok(state.status())
+    }
+
+    async fn match_subscription_source(
+        &self,
+        source: &str,
+    ) -> Result<Option<String>, BackendError> {
+        Ok(self
+            .inner
+            .read()
+            .await
+            .profiles
+            .iter()
+            .find(|profile| profile.source_url == source)
+            .map(|profile| profile.id.as_str().to_owned()))
     }
 
     async fn list_subscriptions(&self) -> Result<SubscriptionListDto, BackendError> {

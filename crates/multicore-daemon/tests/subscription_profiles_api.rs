@@ -148,6 +148,47 @@ async fn every_profile_route_requires_authentication() {
 }
 
 #[tokio::test]
+async fn tariff_match_only_is_read_only_and_cannot_fall_back_to_import() {
+    let app = app();
+    let source = "https://one.invalid/test?key=synthetic";
+    let id = import(&app, source).await.imported_profile_id.unwrap();
+    import(&app, "https://other.invalid/sub").await;
+    let before = list(&app).await;
+    for (body, expected) in [
+        (json!({"match_source":source}), json!(id)),
+        (
+            json!({"match_source":"https://one.invalid/test"}),
+            Value::Null,
+        ),
+    ] {
+        assert!(serde_json::from_value::<ImportSubscriptionRequest>(body.clone()).is_err());
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/v1/subscriptions/import",
+                Body::from(body.to_string()),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json_body(response).await, expected);
+    }
+    let response = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/v1/subscriptions/import",
+            Body::from(json!({"match_source":source,"url":source}).to_string()),
+        ))
+        .await
+        .unwrap();
+    assert!(response.status().is_client_error());
+    assert!(!json_body(response).await.to_string().contains("synthetic"));
+    assert_eq!(list(&app).await, before);
+}
+
+#[tokio::test]
 async fn list_is_ordered_exact_and_never_exposes_import_sources() {
     let app = app();
     let first_source = "https://user:password@first.invalid/raw?token=first-secret";

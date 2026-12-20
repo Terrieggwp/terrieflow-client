@@ -459,6 +459,45 @@ async fn profiles_stay_isolated_duplicate_urls_reuse_and_inactive_refresh_does_n
 }
 
 #[tokio::test]
+async fn tariff_exact_source_after_restart_preserves_other_active_profile() {
+    let root = tempfile::tempdir().unwrap();
+    let backend = profile_backend(root.path());
+    let source = "https://one.invalid/sub?test=1";
+    let cabinet = backend
+        .import_subscription(ImportSubscriptionRequest { url: source.into() })
+        .await
+        .unwrap()
+        .imported_profile_id;
+    assert!(cabinet.is_some());
+    let other = backend
+        .import_subscription(ImportSubscriptionRequest {
+            url: "https://one.invalid/sub?test=2".into(),
+        })
+        .await
+        .unwrap()
+        .active_profile_id;
+    drop(backend);
+    let restored = profile_backend(root.path());
+    let before = Backend::list_subscriptions(&restored).await.unwrap();
+    assert_eq!(before.active_profile_id, other);
+    assert_eq!(
+        restored.match_subscription_source(source).await.unwrap(),
+        cabinet
+    );
+    assert_eq!(
+        restored
+            .match_subscription_source("https://one.invalid/sub")
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        Backend::list_subscriptions(&restored).await.unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
 async fn source_replacement_preserves_profile_identity_and_active_profile() {
     let root = tempfile::tempdir().unwrap();
     let backend = profile_backend(root.path());

@@ -5,7 +5,8 @@ import { HomeModeLabels, HomeModeProBadge, UiCatalogNode, UiHomeMode } from "hom
 component QuickModeRow inherits Rectangle {
     in property <int> mode;
     in property <UiHomeMode> binding;
-    in property <bool> pro;
+    private property <string> badge: HomeModeLabels.badge(root.binding.access);
+    private property <bool> restricted: root.badge != "";
     in property <bool> enabled;
     in property <string> status;
     in property <bool> focus-request;
@@ -18,7 +19,7 @@ component QuickModeRow inherits Rectangle {
     border-color: Theme.focus;
     opacity: root.enabled ? 1 : 0.72;
     accessible-role: button;
-    accessible-label: HomeModeLabels.title(root.mode) + (root.pro ? " Pro" : "");
+    accessible-label: HomeModeLabels.title(root.mode) + (root.restricted ? " " + root.badge : "");
     accessible-description: root.status;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.activated(); } }
@@ -47,7 +48,7 @@ component QuickModeRow inherits Rectangle {
         accessible-role: none;
     }
     if root.status != "": Text {
-        x: 44px; y: 18px; width: max(0px, parent.width - 99px); height: 15px;
+        x: 44px; y: 18px; width: max(0px, parent.width - (root.badge == "Premium" ? 122px : root.restricted ? 94px : 56px)); height: 15px;
         text: root.status;
         color: Theme.text-muted;
         font-size: 10px;
@@ -55,8 +56,8 @@ component QuickModeRow inherits Rectangle {
         overflow: elide;
         accessible-role: none;
     }
-    if root.pro: HomeModeProBadge { x: parent.width - self.width - 12px; y: 9px; }
-    if !root.pro && root.binding.latency != "": Rectangle {
+    if root.restricted: HomeModeProBadge { label: root.badge; x: parent.width - self.width - 12px; y: 9px; }
+    if !root.restricted && root.binding.latency != "": Rectangle {
         x: parent.width - 86px; y: 11px; width: 18px; height: 14px;
         property <int> level: root.binding.latency-tone == "success" ? 4
             : root.binding.latency-tone == "warning" || root.binding.latency-tone == "high-latency" ? 2 : 0;
@@ -67,7 +68,7 @@ component QuickModeRow inherits Rectangle {
             background: bar >= parent.level ? Theme.track : parent.level == 4 ? Theme.success : Theme.warning;
         }
     }
-    if !root.pro && root.binding.latency != "": Text {
+    if !root.restricted && root.binding.latency != "": Text {
         x: parent.width - 64px; width: 52px; height: parent.height;
         text: root.binding.latency;
         color: root.binding.latency-tone == "success" ? Theme.success
@@ -172,7 +173,6 @@ export component TrayPopup inherits Window {
     in property <bool> route-selection-pending;
     in property <bool> catalog-loading;
     in property <string> catalog-error;
-    in property <bool> home-pro-restrictions;
     in property <string> subscription-title;
     in property <string> subscription-days;
     in property <bool> account-selected-expired;
@@ -384,10 +384,8 @@ export component TrayPopup inherits Window {
                         if index > 0 && index < root.mode-section: QuickModeRow {
                             mode: index - 1;
                             binding: root.mode-rows[index - 1];
-                            pro: HomeModeLabels.pro-restricted(self.mode, self.binding.node-id == "", root.home-pro-restrictions);
                             enabled: root.can-select && self.binding.node-id != "";
-                            status: self.pro ? @tr("Доступно пользователям Pro-тарифов") : self.binding.node-id == ""
-                                ? (root.catalog-loading ? @tr("Загрузка…") : @tr("Временно недоступен")) : "";
+                            status: self.binding.node-id == "" ? HomeModeLabels.reason(self.binding.access) : "";
                             focus-request: routes.focus-pending && routes.focus-index == index;
                             focus-taken => { routes.focus-pending = false; }
                             step-focus(step) => { return routes.step(index + step, step); }

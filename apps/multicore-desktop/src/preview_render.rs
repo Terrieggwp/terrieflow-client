@@ -1237,6 +1237,8 @@ fn stage3_catalog(group_id: &str, missing: &[&str], selected: &str) -> CatalogPr
         nodes: nodes.clone(),
     };
     CatalogPresentation {
+        // The generic catalog fixture tests binding and ambiguity independent of plan.
+        mode_plan: crate::view_model::ModePlan::Pro,
         primary_group_id: Some(group.id.clone()),
         selected_group_id: Some(group.id.clone()),
         nodes,
@@ -2354,6 +2356,12 @@ fn stage8_quick_panel_actions_respect_busy_expired_grace_and_pro() {
     stage8_quick_panel(&main, &popup, "pro");
     click("YouTube без рекламы Pro");
     assert!(selected.borrow().is_empty());
+    tariff_fixture(&main, "Lite");
+    crate::sync_tray_live_state(&popup, &main);
+    click("Макс. скорость Premium");
+    click("YouTube без рекламы Pro");
+    click("Макс. доступность Pro");
+    assert!(selected.borrow().is_empty());
     stage8_quick_panel(&main, &popup, "connected");
     click("YouTube без рекламы");
     click("Германия");
@@ -2966,6 +2974,7 @@ fn stage71_fixture(ui: &AppWindow, state: &str) {
         &["stream", "availability"]
     };
     let mut catalog = stage3_catalog("stage71-vpn", missing, "auto");
+    catalog.mode_plan = crate::view_model::ModePlan::confirmed("active", plan);
     catalog.search_groups.push(CatalogSearchGroup {
         id: "stage71-extra".into(),
         label: "Дополнительные маршруты".into(),
@@ -4605,7 +4614,10 @@ fn stage71_search_fixture(ui: &AppWindow, pro: bool, query: &str) {
     };
     ui.set_route_search_open(true);
     ui.set_route_search_query(s(query));
-    crate::apply_catalog(ui, &stage71_search_catalog(missing));
+    let mut catalog = stage71_search_catalog(missing);
+    catalog.mode_plan =
+        crate::view_model::ModePlan::confirmed("active", ui.get_account_access_plan().as_str());
+    crate::apply_catalog(ui, &catalog);
 }
 
 #[test]
@@ -4817,6 +4829,10 @@ fn stage71_pro_states_follow_the_catalog_and_confirmed_account() {
         adaptive_bounds(&ui, label, false);
     }
     ui.set_account_access_plan(s("Premium Pro"));
+    crate::apply_catalog(
+        &ui,
+        &stage3_catalog("stage71-vpn", &["stream", "availability"], "auto"),
+    );
     draw_frame();
     for label in ["YouTube без рекламы", "Макс. доступность"] {
         adaptive_bounds(&ui, label, false);
@@ -5921,4 +5937,264 @@ fn run_stress(iterations: usize) {
         "the selected group still shows its routes"
     );
     ui.hide().expect("hide app window");
+}
+
+fn tariff_fixture(ui: &AppWindow, plan: &str) {
+    stage71_fixture(ui, "pro-available");
+    ui.set_account_access_plan(s(plan));
+    ui.set_subscription_title(s(plan));
+    ui.set_toggle_on(false);
+    ui.set_toggle_title(s("Защита выключена"));
+    ui.set_home_exit_name(s(""));
+    ui.set_session_uptime(s(""));
+    ui.set_traffic_up(s(""));
+    ui.set_traffic_down(s(""));
+    ui.set_primary_label(s("Подключиться"));
+    let mut catalog = stage3_catalog("tariff", &[], "auto");
+    let mut model = crate::DesktopViewModel::new(std::sync::Arc::new(
+        crate::daemon::test_support::MockDaemonClient::ready(),
+    ));
+    let list = model.begin_profile_list().unwrap();
+    assert!(model.finish_profile_list(
+        list,
+        Ok(crate::daemon::DaemonSubscriptionList {
+            active_profile_id: Some("p1".into()),
+            ..Default::default()
+        })
+    ));
+    model.set_mode_authenticated(true);
+    model.record_mode_access(&crate::account::AccountSubscriptionAccess {
+        status: "active".into(),
+        tariff_name: plan.into(),
+        ..Default::default()
+    });
+    let ticket = model.mode_lookup_ticket().unwrap();
+    assert!(model.finish_mode_lookup(ticket, Ok(Some("p1".into()))));
+    let verified = model.catalog_presentation();
+    ui.set_active_profile_id(s("p1"));
+    ui.set_account_profile_id(s(verified.account_profile_id.as_deref().unwrap()));
+    catalog.mode_plan = verified.mode_plan;
+    crate::apply_catalog(ui, &catalog);
+}
+
+#[test]
+fn failed_mode_probe_preserves_home_click_search_and_tray_ids() {
+    let _language = multicore_i18n::ThreadLanguage::set(multicore_i18n::Lang::Ru);
+    let _ = slint::platform::set_platform(Box::new(PreviewPlatform));
+    let ui = new_app();
+    stage71_fixture(&ui, "pro-available");
+    let window = LAST_WINDOW.with(|last| last.borrow().clone()).unwrap();
+    window.set_size(PhysicalSize::new(1000, 620));
+    ui.show().unwrap();
+    let tray = new_popup();
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let received = Rc::clone(&chosen);
+    ui.on_choose_route_search_hit(move |group, node| received.borrow_mut().push((group, node)));
+    crate::apply_catalog(&ui, &failed_mode_catalog());
+    crate::sync_tray_live_state(&tray, &ui);
+    settle(4);
+    for (index, id, query, x) in [
+        (1, "vpn/speed", "скорость", 680.),
+        (2, "vpn/stream", "ютуб", 805.),
+    ] {
+        let row = ui.get_home_modes().row_data(index).unwrap();
+        assert_eq!(row.node_id, id);
+        assert!(row.access.is_empty());
+        assert_eq!(row.latency, "—");
+        assert_eq!(tray.get_mode_rows().row_data(index).unwrap(), row);
+        crate::apply_route_search(&ui, query);
+        let hit = ui.get_route_search_hits().row_data(0).unwrap();
+        assert_eq!(hit.node_id, row.node_id);
+        assert_eq!(hit.group_id, row.group_id);
+        click_at(&window, x, 150.);
+        assert_eq!(chosen.borrow_mut().pop(), Some((s("vpn"), s(id))));
+    }
+}
+
+fn failed_mode_catalog() -> CatalogPresentation {
+    let mut catalog = stage3_catalog("vpn", &[], "auto");
+    for node in &mut catalog.search_groups[0].nodes {
+        if matches!(node.id.as_str(), "vpn/speed" | "vpn/stream") {
+            node.delay_ms = None;
+            node.latency_text = "таймаут".into();
+            node.latency_tone = "danger".into();
+        }
+    }
+    catalog.nodes.clone_from(&catalog.search_groups[0].nodes);
+    catalog
+}
+
+#[test]
+#[ignore = "explicit synthetic timeout snapshots"]
+fn render_failed_mode_probe() {
+    let _language = multicore_i18n::ThreadLanguage::set(multicore_i18n::Lang::Ru);
+    let _ = slint::platform::set_platform(Box::new(PreviewPlatform));
+    for theme in ["dark", "light"] {
+        let ui = new_app();
+        stage71_fixture(&ui, "pro-available");
+        ui.set_subscription_title(s("TerrieFlow"));
+        ui.set_account_access_plan(s("🛡 Family Pro"));
+        ui.set_theme_preference(s(theme));
+        crate::apply_catalog(&ui, &failed_mode_catalog());
+        for (w, h) in [(1000, 620), (850, 560)] {
+            capture(&ui, &format!("timeout-{theme}"), w, h);
+        }
+        let tray = new_popup();
+        crate::sync_tray_live_state(&tray, &ui);
+        capture(&tray, &format!("timeout-{theme}-tray"), 304, 480);
+    }
+}
+
+#[test]
+fn tariff_matrix_mirrors_search_and_quick_panel_with_present_routes() {
+    let _language = multicore_i18n::ThreadLanguage::set(multicore_i18n::Lang::Ru);
+    let _ = slint::platform::set_platform(Box::new(PreviewPlatform));
+    let ui = new_app();
+    let tray = new_popup();
+    for (plan, codes) in [
+        ("Lite", ["", "Premium", "Pro", "Pro"]),
+        ("Premium", ["", "", "Pro", "Pro"]),
+        ("Family", ["", "", "Pro", "Pro"]),
+        ("Premium Pro", ["", "", "", ""]),
+        ("Family Pro", ["", "", "", ""]),
+        ("🛡️ Family Pro", ["", "", "", ""]),
+        ("🛡 Family Pro", ["", "", "", ""]),
+        ("👨‍👩‍👧‍👦 Family", ["", "", "Pro", "Pro"]),
+        ("👪 Family", ["", "", "Pro", "Pro"]),
+        ("🚀 Premium", ["", "", "Pro", "Pro"]),
+        ("📱 Lite", ["", "Premium", "Pro", "Pro"]),
+        ("🛡 Premium Pro", ["", "", "", ""]),
+        ("🛡 Lite Pro", ["", "unknown", "unknown", "unknown"]),
+        ("🛡️ Family Pro Max", ["", "unknown", "unknown", "unknown"]),
+        ("Lite", ["", "Premium", "Pro", "Pro"]),
+        ("Unknown", ["", "unknown", "unknown", "unknown"]),
+    ] {
+        tariff_fixture(&ui, plan);
+        crate::sync_tray_live_state(&tray, &ui);
+        assert_eq!(ui.get_home_modes().row_count(), 4);
+        assert_eq!(tray.get_node_rows().row_count(), 7);
+        for (index, query) in ["авто", "скорость", "ютуб", "доступность"]
+            .into_iter()
+            .enumerate()
+        {
+            let row = ui.get_home_modes().row_data(index).unwrap();
+            assert_eq!(row.access.as_str(), codes[index], "{plan}/{query}");
+            assert_eq!(row.latency.is_empty(), !codes[index].is_empty());
+            assert_eq!(row.node_id.is_empty(), !codes[index].is_empty());
+            assert_eq!(tray.get_mode_rows().row_data(index).unwrap(), row);
+            crate::apply_route_search(&ui, query);
+            let hit = ui.get_route_search_hits().row_data(0).unwrap();
+            assert_eq!(hit.node_id, row.node_id);
+            assert_eq!(hit.latency_text, row.latency);
+        }
+        crate::apply_route_search(&ui, "фин");
+        assert_eq!(
+            ui.get_route_search_hits().row_data(0).unwrap().node_id,
+            "tariff/fi"
+        );
+    }
+}
+
+#[test]
+#[ignore = "explicit synthetic tariff snapshots"]
+fn render_tariff_previews() {
+    let _language = multicore_i18n::ThreadLanguage::set(multicore_i18n::Lang::Ru);
+    let _ = slint::platform::set_platform(Box::new(PreviewPlatform));
+    for theme in ["dark", "light"] {
+        for (key, plan) in [
+            ("lite", "Lite"),
+            ("premium", "Premium"),
+            ("pro", "Premium Pro"),
+            ("family-pro", "Family Pro"),
+            ("shield-family-pro", "🛡️ Family Pro"),
+            ("cabinet-premium", "🚀 Premium"),
+            ("cabinet-family", "👨‍👩‍👧‍👦 Family"),
+            ("cabinet-lite", "📱 Lite"),
+            ("cabinet-premium-pro", "🛡 Premium Pro"),
+            ("cabinet-family-pro", "🛡 Family Pro"),
+        ] {
+            let ui = new_app();
+            tariff_fixture(&ui, plan);
+            if key == "shield-family-pro" || key.starts_with("cabinet-") {
+                ui.set_subscription_title(s("TerrieFlow"));
+            }
+            ui.set_theme_preference(s(theme));
+            for (w, h) in [(850, 560), (1000, 620)] {
+                capture(&ui, &format!("{key}-{theme}"), w, h);
+            }
+            if key == "lite" {
+                capture_hover(
+                    &ui,
+                    &format!("{key}-{theme}-hover"),
+                    1000,
+                    620,
+                    (680., 150.),
+                );
+            }
+            ui.set_route_search_open(true);
+            ui.set_route_search_query(s("скорость"));
+            crate::apply_route_search(&ui, "скорость");
+            capture(&ui, &format!("{key}-{theme}-search"), 1000, 620);
+            let tray = new_popup();
+            crate::sync_tray_live_state(&tray, &ui);
+            capture(&tray, &format!("{key}-{theme}-tray"), 304, 480);
+        }
+    }
+}
+
+#[test]
+fn tariff_speed_tooltip_and_input_match_the_confirmed_plan() {
+    use slint::platform::{Key, WindowEvent};
+    let _language = multicore_i18n::ThreadLanguage::set(multicore_i18n::Lang::Ru);
+    let _ = slint::platform::set_platform(Box::new(PreviewPlatform));
+    let ui = new_app();
+    tariff_fixture(&ui, "Lite");
+    let window = LAST_WINDOW.with(|last| last.borrow().clone()).unwrap();
+    window.set_size(PhysicalSize::new(1000, 620));
+    ui.show().unwrap();
+    let attempts = Rc::new(Cell::new(0));
+    let count = attempts.clone();
+    ui.on_choose_route_search_hit(move |_, _| count.set(count.get() + 1));
+    let click = |label| {
+        settle(4);
+        draw_frame();
+        let [x, y, w, h] = adaptive_bounds(&ui, label, false);
+        click_at(&window, x + w / 2.0, y + h / 2.0);
+    };
+    let press = |text: slint::SharedString| {
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    click("Макс. скорость Premium");
+    assert_eq!(ui.get_tooltip_owner(), "home-mode-1");
+    assert_eq!(ui.get_tooltip_text(), "Доступно начиная с тарифа Premium");
+    ui.set_route_search_open(true);
+    ui.set_route_search_query(s("скорость"));
+    crate::apply_route_search(&ui, "скорость");
+    click("Макс. скорость Premium");
+    assert_eq!(ui.get_tooltip_owner(), "search-mode");
+    press(Key::Return.into());
+    press(s(" "));
+    assert_eq!(attempts.get(), 0);
+    ui.set_route_search_open(false);
+    ui.set_route_search_query(s(""));
+    tariff_fixture(&ui, "Family");
+    click("Макс. скорость");
+    assert_eq!(attempts.get(), 1);
+    tariff_fixture(&ui, "Lite");
+    settle(3);
+    draw_frame();
+    press(Key::Return.into());
+    press(s(" "));
+    assert_eq!(attempts.get(), 1);
+    tariff_fixture(&ui, "Family Pro");
+    click("YouTube без рекламы");
+    assert_eq!(attempts.get(), 2);
+    press(Key::Return.into());
+    assert_eq!(attempts.get(), 3);
+    tariff_fixture(&ui, "Family");
+    settle(3);
+    draw_frame();
+    press(Key::Return.into());
+    assert_eq!(attempts.get(), 3);
 }

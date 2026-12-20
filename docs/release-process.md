@@ -47,7 +47,9 @@ No independent approval is implied by a wait timer.
 1. Run the full test suite and secret/history audit on the exact release commit.
 2. Confirm `Cargo.toml`, `Cargo.lock`, installer default, tag, and release notes use
    the same numeric version.
-3. Complete the [isolated Windows acceptance matrix](windows-1.0.0-validation.md) and retain sanitized evidence.
+3. Complete isolated Windows acceptance and retain sanitized evidence.
+   For [the initial 1.0.0 migration](windows-1.0.0-validation.md) use the
+   original matrix. For 1.0.1 follow the pre-publication checks below.
 4. Merge the reviewed release PR only after owner approval.
 5. Create the numeric tag on the approved `main` commit only after separate owner
    approval.
@@ -69,9 +71,10 @@ or change install mode. Verify the same Windows identity, Credential Manager
 session, profiles, route choices, preferences, autostart, tray and Quick Panel.
 Test a clean install too. Never use live customer data.
 
-The existing 1.1.15 hint predates this public numbering scheme. Before publication
-1.0.0 sees this hint as newer and consults the Releases API. HTTP 404 means a failed check. The hint alone cannot trigger an update to 1.1.15. A manual check always queries
-the API. A hint can suppress a background request but never authorizes installation.
+The old 1.1.15 hint predated public numbering. The channel now points to
+1.0.0. Keep it there throughout 1.0.1 preparation. A manual check queries
+the Releases API. A hint can suppress a background request but never
+authorizes installation. HTTP 404 means a failed check.
 
 ## 1.0.0 to 1.0.1 acceptance
 
@@ -83,15 +86,17 @@ the API. A hint can suppress a background request but never authorizes installat
    It installs per-user, substitutes an inert client and checks the helper, startup
    handshake, two mock profiles, preferences, file boundaries and uninstall.
    It cannot certify real authentication, UAC, VPN, UI or GitHub connectivity.
-3. For the first release there is no previous public client. Only 1.0.0 may
-   bootstrap after the offline checks, isolated migration tests and full regression.
-   Verify anonymous discovery of 1.0.0 before considering a subsequent release.
-4. Only with separate approval prepare a genuine 1.0.1. Test its ZIP and installer
-   offline first. A real network test requires its own approved full public
-   release. Do not use a draft, prerelease, token or temporary production mirror
+3. Before publication, use disposable Windows x64 snapshots for a clean install
+   and for manual installation over public 1.0.0. Test per-user and service
+   installations separately. Keep the existing install scope and path. Exit
+   the client and leave the optional data cleanup task off. Check session,
+   profile, settings, route restoration, tray and daemon versions. Verify
+   allowed modes remain selectable after a failed latency probe with VPN on.
+4. Verify anonymous discovery of 1.0.0. A network update from the official
+   channel requires separate approval and a full public 1.0.1 release. Do not use a draft, prerelease, token or temporary production mirror
    as the public endpoint. A release marked latest can be detected immediately
    even before release.txt changes.
-5. On isolated installed 1.0.0 verify the manual update offer, size and digest,
+5. After publication, on isolated 1.0.0 verify the manual update offer, size and digest,
    user confirmation, download progress, orderly tunnel shutdown, restart into
    1.0.1 and one-time success message. Verify sign-in, both profiles, theme,
    autostart, service, proxy/TUN, a fresh connection, routes and disconnect.

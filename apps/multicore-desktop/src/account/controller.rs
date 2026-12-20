@@ -41,7 +41,10 @@ pub(crate) struct AccountViewState {
 pub(crate) enum AccountEvent {
     State(AccountViewState),
     OpenBrowser(String),
-    ImportSubscription(String),
+    SubscriptionSource {
+        url: String,
+        import_if_missing: bool,
+    },
     SubscriptionAccess(AccountSubscriptionAccess),
     SubscriptionAccessUnavailable,
     SubscriptionCheckStarted,
@@ -422,7 +425,7 @@ fn restore_loaded(
             current.user = user;
             let _ = store.save(&current);
             publish(events, authenticated_state(&current));
-            publish_subscription(api, events, &current, last_access_blocks_routes, true);
+            publish_subscription(api, events, &current, last_access_blocks_routes, || true);
             Some(current)
         }
         Err(AccountApiError::Unauthorized) => {
@@ -437,7 +440,7 @@ fn restore_loaded(
                             events,
                             &current,
                             last_access_blocks_routes,
-                            true,
+                            || true,
                         );
                         Some(current)
                     }
@@ -476,39 +479,41 @@ fn publish_subscription(
     events: &Sender<AccountEvent>,
     current: &StoredSession,
     last_access_blocks_routes: &mut Option<bool>,
-    import_on_first_success: bool,
+    still_current: impl Fn() -> bool,
 ) {
-    match api.subscription_access(&current.access_token) {
-        Ok(Some(access)) => {
-            let blocks_routes = access.blocks_routes();
-            let restored =
-                last_access_blocks_routes.is_some_and(|previous| previous) && !blocks_routes;
-            let first = last_access_blocks_routes.is_none();
-            *last_access_blocks_routes = Some(blocks_routes);
-            let _ = events.send(AccountEvent::SubscriptionAccess(access));
-            if restored || (first && import_on_first_success) {
-                publish_connection_link(api, events, current);
-            }
-        }
-        Ok(None) | Err(_) => {
-            let _ = events.send(AccountEvent::SubscriptionAccessUnavailable);
-        }
+    let result = api.subscription_access(&current.access_token);
+    if !still_current() {
+        return;
     }
-}
+    let Ok(Some(access)) = result else {
+        let _ = events.send(AccountEvent::SubscriptionAccessUnavailable);
+        return;
+    };
+    let blocked = access.blocks_routes();
+    let import_if_missing = last_access_blocks_routes.is_none()
+        || (*last_access_blocks_routes == Some(true) && !blocked);
+    *last_access_blocks_routes = Some(blocked);
+    let _ = events.send(AccountEvent::SubscriptionAccess(access));
 
-fn publish_connection_link(
-    api: &AccountApi,
-    events: &Sender<AccountEvent>,
-    current: &StoredSession,
-) {
-    match api.connection_link(&current.access_token) {
-        Ok(Some(url)) => {
-            let _ = events.send(AccountEvent::ImportSubscription(url));
-        }
-        Ok(None) | Err(_) => {
-            let _ = events.send(AccountEvent::SubscriptionLinkUnavailable);
-        }
+    // The status and source are separate cabinet requests. An earlier link
+    // failure must not make all subsequent successful status checks unbound.
+    let link = api.connection_link(&current.access_token);
+    if !still_current() {
+        return;
     }
+    let event = match link {
+        Ok(Some(url)) => AccountEvent::SubscriptionSource {
+            url,
+            import_if_missing,
+        },
+        Ok(None) | Err(_) => {
+            if import_if_missing {
+                *last_access_blocks_routes = None;
+            }
+            AccountEvent::SubscriptionLinkUnavailable
+        }
+    };
+    let _ = events.send(event);
 }
 
 fn check_subscription(
@@ -524,36 +529,9 @@ fn check_subscription(
         let _ = events.send(AccountEvent::SubscriptionAccessUnavailable);
         return;
     }
-    let result = api.subscription_access(&current.access_token);
-    if session_generation.load(Ordering::Acquire) != expected_generation {
-        return;
-    }
-    match result {
-        Ok(Some(access)) => {
-            let blocks_routes = access.blocks_routes();
-            let restored =
-                last_access_blocks_routes.is_some_and(|previous| previous) && !blocks_routes;
-            *last_access_blocks_routes = Some(blocks_routes);
-            let _ = events.send(AccountEvent::SubscriptionAccess(access));
-            if restored {
-                let link = api.connection_link(&current.access_token);
-                if session_generation.load(Ordering::Acquire) != expected_generation {
-                    return;
-                }
-                match link {
-                    Ok(Some(url)) => {
-                        let _ = events.send(AccountEvent::ImportSubscription(url));
-                    }
-                    Ok(None) | Err(_) => {
-                        let _ = events.send(AccountEvent::SubscriptionLinkUnavailable);
-                    }
-                }
-            }
-        }
-        Ok(None) | Err(_) => {
-            let _ = events.send(AccountEvent::SubscriptionAccessUnavailable);
-        }
-    }
+    publish_subscription(api, events, current, last_access_blocks_routes, || {
+        session_generation.load(Ordering::Acquire) == expected_generation
+    });
 }
 
 fn refresh_tokens(
@@ -681,6 +659,123 @@ fn error_state(detail: &str) -> AccountViewState {
 #[cfg(test)]
 mod tests {
     use super::{AccountUser, refreshing_state, valid_email};
+
+    #[test]
+    fn tariff_family_pro_link_failure_recovers_during_ordinary_check() {
+        use super::*;
+        use crate::daemon::{DaemonClient, HttpDaemonClient};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let worker = thread::spawn(move || {
+            let access = r#"{"subscription":{"status":" ACTIVE ","is_expired":false,"tariff_name":"Family Pro","end_date":"2030-01-01T00:00:00Z"}}"#;
+            let decorated = access.replace("Family Pro", "🛡️ Family Pro");
+            let source = r#"{"subscription_url":"https://synthetic.invalid/sub"}"#;
+            for (method, body) in [
+                ("GET /cabinet/subscription ", access),
+                ("GET /cabinet/subscription/connection-link ", "{}"),
+                ("GET /cabinet/subscription ", access),
+                ("GET /cabinet/subscription/connection-link ", source),
+                ("GET /cabinet/subscription ", decorated.as_str()),
+                ("GET /cabinet/subscription/connection-link ", source),
+                ("POST /v1/subscriptions/import ", r#""local-profile""#),
+            ] {
+                let (mut socket, _) = server.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(method));
+                loop {
+                    line.clear();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                if method.starts_with("POST") {
+                    let request: serde_json::Value = serde_json::Deserializer::from_reader(reader)
+                        .into_iter()
+                        .next()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        request,
+                        serde_json::json!({"match_source":"https://synthetic.invalid/sub"})
+                    );
+                }
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+            }
+        });
+        let api = AccountApi::new(&base).unwrap();
+        let mut current = StoredSession::new(
+            "synthetic".into(),
+            "unused".into(),
+            Duration::from_secs(3600),
+            serde_json::from_str(r#"{"id":0}"#).unwrap(),
+            SystemTime::now(),
+        );
+        let (sender, receiver) = mpsc::channel();
+        let mut last = None;
+        publish_subscription(&api, &sender, &current, &mut last, || true);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(AccountEvent::SubscriptionAccess(_))
+        ));
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(AccountEvent::SubscriptionLinkUnavailable)
+        ));
+        let generation = AtomicU64::new(1);
+        for first in [true, false] {
+            check_subscription(
+                &api,
+                &CredentialSessionStore,
+                &sender,
+                &mut current,
+                &mut last,
+                &generation,
+                1,
+            );
+            let AccountEvent::SubscriptionAccess(access) = receiver.try_recv().unwrap() else {
+                panic!("status missing")
+            };
+            assert_eq!(
+                access.tariff_name,
+                if first {
+                    "Family Pro"
+                } else {
+                    "🛡️ Family Pro"
+                }
+            );
+            assert_eq!(
+                crate::view_model::ModePlan::confirmed(&access.status, &access.tariff_name),
+                crate::view_model::ModePlan::Pro
+            );
+            assert_eq!(access.status, "active");
+            let AccountEvent::SubscriptionSource {
+                url,
+                import_if_missing,
+            } = receiver.try_recv().unwrap()
+            else {
+                panic!("link missing")
+            };
+            assert_eq!(import_if_missing, first);
+            if !first {
+                let daemon = HttpDaemonClient::new(&base, "synthetic").unwrap();
+                assert_eq!(
+                    daemon.match_subscription_source(&url).unwrap().as_deref(),
+                    Some("local-profile")
+                );
+            }
+        }
+        worker.join().unwrap();
+    }
 
     #[test]
     fn email_validation_rejects_incomplete_or_unsafe_values() {
