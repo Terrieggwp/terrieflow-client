@@ -1,3 +1,5 @@
+mod mode_access;
+pub(crate) use mode_access::{ModeAccess, ModePlan};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -270,6 +272,8 @@ pub(crate) struct CatalogSearchGroup {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CatalogPresentation {
+    pub(crate) mode_plan: ModePlan,
+    pub(crate) account_profile_id: Option<String>,
     pub(crate) revision: Option<u64>,
     pub(crate) primary_group_id: Option<String>,
     pub(crate) groups: Vec<CatalogGroupPresentation>,
@@ -804,6 +808,7 @@ const AUTO_RECONNECT_WATCH: Duration = Duration::from_secs(90);
 const RECONNECTED_NOTICE: Duration = Duration::from_secs(60);
 
 pub struct DesktopViewModel {
+    mode_rights: mode_access::ModeRights,
     client: Arc<dyn DaemonClient>,
     state: UiState,
     panel: Panel,
@@ -914,6 +919,7 @@ impl DesktopViewModel {
             import_error: None,
             import_notice: None,
             import_previous_state: None,
+            mode_rights: Default::default(),
             connection_notice: None,
             awaiting_reconnect_until: None,
             reconnected_notice: None,
@@ -1021,6 +1027,15 @@ impl DesktopViewModel {
                 },
             }
             .presentation();
+        }
+        if presentation.primary_action == PrimaryAction::Connect && !self.connect_route_allowed() {
+            presentation.primary_enabled = false;
+            presentation.primary_queueable = false;
+            presentation.eyebrow = tr!("Режим недоступен");
+            presentation.headline = presentation.eyebrow.into();
+            presentation.supporting =
+                tr!("Режим недоступен. Выберите другой режим или страну.").into();
+            presentation.is_degraded = true;
         }
         if self.primary_action_held() {
             presentation.primary_queueable = presentation.primary_enabled
@@ -1482,6 +1497,11 @@ impl DesktopViewModel {
         let Some(profile_id) = request.profile_id else {
             return false;
         };
+        if self.mode_rights.profile.as_ref() == Some(&profile_id)
+            && profile_result_may_have_committed(&result)
+        {
+            self.bind_account_profile(None);
+        }
         let edits_active_profile = self.active_profile_id.as_deref() == Some(&profile_id);
         match result {
             Ok(list) => {
@@ -1554,6 +1574,9 @@ impl DesktopViewModel {
             Ok(status) => {
                 self.invalidate_profile_list_request();
                 self.advance_profile_epoch();
+                if self.mode_rights.profile.as_ref() == Some(&profile_id) {
+                    self.bind_account_profile(None);
+                }
                 let previous_active = self.active_profile_id.clone();
                 self.subscription_profiles
                     .retain(|profile| profile.id != profile_id);
@@ -1794,6 +1817,7 @@ impl DesktopViewModel {
     }
 
     fn invalidate_profile_runtime(&mut self) {
+        self.mode_rights.rejected_restore = false;
         self.subscription = None;
         self.subscription_refresh_error = None;
 
@@ -2054,7 +2078,9 @@ impl DesktopViewModel {
             return None;
         }
         let action = self.state.presentation().primary_action;
-        if action == PrimaryAction::None {
+        if action == PrimaryAction::None
+            || (action == PrimaryAction::Connect && !self.connect_route_allowed())
+        {
             return None;
         }
         let kind = match action {
@@ -2155,6 +2181,28 @@ impl DesktopViewModel {
             }
         };
         self.active_mutation = None;
+    }
+
+    pub(crate) fn finish_tagged_import(
+        &mut self,
+        token: MutationToken,
+        result: Result<DaemonStatus, crate::daemon::DaemonError>,
+        from_account: bool,
+    ) {
+        if self.is_current_mutation(token, MutationKind::Import)
+            && let Ok(status) = &result
+        {
+            if from_account {
+                self.bind_account_profile(status.imported_profile_id.as_deref());
+            } else if status
+                .imported_profile_id
+                .as_ref()
+                .is_some_and(|id| self.mode_rights.profile.as_ref() == Some(id))
+            {
+                self.bind_account_profile(None);
+            }
+        }
+        self.finish_import(token, result);
     }
 
     pub(crate) fn finish_import(
@@ -2623,7 +2671,11 @@ impl DesktopViewModel {
             .catalog_groups
             .iter()
             .filter(|group| group_ids.contains(&group.id))
-            .flat_map(|group| group.nodes.iter().filter(|node| node.selected))
+            .flat_map(|group| {
+                group.nodes.iter().filter(|node| {
+                    node.selected && self.mode_plan().allows_catalog_label(&node.label)
+                })
+            })
             .map(|node| node.id.clone())
             .collect();
         self.next_latency_generation = self.next_latency_generation.wrapping_add(1);
@@ -2760,9 +2812,11 @@ impl DesktopViewModel {
         for node_id in node_ids {
             if !self.node_latency_pending.contains_key(node_id)
                 && !wanted.contains(node_id)
-                && visible
-                    .iter()
-                    .any(|group| group.nodes.iter().any(|node| &node.id == node_id))
+                && visible.iter().any(|group| {
+                    group.nodes.iter().any(|node| {
+                        &node.id == node_id && self.mode_plan().allows_catalog_label(&node.label)
+                    })
+                })
             {
                 wanted.push(node_id.clone());
             }
@@ -3011,11 +3065,17 @@ impl DesktopViewModel {
         }
         let revision = self.catalog_revision?;
         let group_id = self.selected_catalog_group.clone()?;
+        if !self.route_allowed(&group_id, node_id) {
+            return None;
+        }
         let group = self
             .catalog_groups
             .iter_mut()
             .find(|group| group.id == group_id)?;
         let target_index = group.nodes.iter().position(|node| node.id == node_id)?;
+        if group.is_primary {
+            self.mode_rights.rejected_restore = false;
+        }
         if group.nodes[target_index].selected {
             return None;
         }
@@ -3349,6 +3409,8 @@ impl DesktopViewModel {
             })
             .collect();
         CatalogPresentation {
+            mode_plan: self.mode_plan(),
+            account_profile_id: self.mode_rights.profile.clone(),
             revision: self.catalog_revision,
             primary_group_id: visible
                 .iter()
@@ -3575,6 +3637,7 @@ impl DesktopViewModel {
             .iter()
             .filter_map(|(group, node)| self.resolve_route_preference_ids(group, node))
             .collect();
+        let plan = self.mode_plan();
         for group in &mut self.catalog_groups {
             let Some(node_id) = resolved.get(&group.id) else {
                 continue;
@@ -3582,6 +3645,11 @@ impl DesktopViewModel {
             let Some(target_index) = group.nodes.iter().position(|node| node.id == *node_id) else {
                 continue;
             };
+            let saved = &group.nodes[target_index];
+            if !plan.allows_catalog_label(&saved.label) {
+                self.mode_rights.rejected_restore |= group.is_primary;
+                continue;
+            }
             for node in &mut group.nodes {
                 node.selected = false;
             }
@@ -5469,7 +5537,7 @@ mod tests {
             .begin_import("https://subscription.invalid/new")
             .expect("import");
 
-        model.finish_import(
+        model.finish_tagged_import(
             import,
             Ok(DaemonStatus {
                 state: "ready".into(),
@@ -5477,6 +5545,7 @@ mod tests {
                 profile: Some("New".into()),
                 ..DaemonStatus::default()
             }),
+            false,
         );
 
         assert!(
@@ -5502,7 +5571,16 @@ mod tests {
             .nth(1)
             .and_then(|source| source.split("fn run_connect(").next())
             .expect("run_import source");
-        assert!(import_worker.contains("model.finish_import(mutation, result)"));
+        let imported = import_worker
+            .find("client.import_subscription(&url)")
+            .expect("perform the import");
+        let tagged = import_worker
+            .find("queue.is_account_url(&url)")
+            .expect("check ownership after the import");
+        let finished = import_worker
+            .find("model.finish_tagged_import(mutation, result, account_import)")
+            .expect("finish the tagged import");
+        assert!(imported < tagged && tagged < finished);
         assert!(!import_worker.contains("begin_profile_list"));
     }
 
@@ -7755,6 +7833,479 @@ mod tests {
             .finish_catalog(catalog.token, Ok(catalog_fixture()))
             .expect("catalog completion");
         view_model
+    }
+
+    fn cabinet_access(plan: &str) -> crate::account::AccountSubscriptionAccess {
+        crate::account::AccountSubscriptionAccess {
+            status: "active".into(),
+            tariff_name: plan.into(),
+            end_date: "2030-01-01".into(),
+        }
+    }
+
+    #[test]
+    fn tariff_family_pro_preexisting_profile_restart_and_manual_refresh() {
+        // A 1.0.0 profile has a stored source but no in-memory cabinet tag.
+        for login_first in [false, true] {
+            let mut m = DesktopViewModel::new(Arc::new(MockDaemonClient::ready()));
+            if !login_first {
+                m = model_with_profiles();
+            }
+            m.set_mode_authenticated(true);
+            m.record_mode_access(&cabinet_access("Family Pro"));
+            assert_eq!(m.mode_plan(), ModePlan::Unknown);
+            m.mode_link_unavailable();
+            assert!(
+                m.mode_diagnostics()
+                    .contains("speed=Unknown(link-unavailable)")
+            );
+            m.mode_access_unavailable();
+            assert!(m.mode_diagnostics().contains("status_confirmed=false"));
+            m.record_mode_access(&cabinet_access("Family Pro"));
+            let ticket = m.mode_lookup_ticket().unwrap();
+            assert!(m.finish_mode_lookup(ticket, Ok(Some("profile-a".into()))));
+            if login_first {
+                assert_eq!(m.mode_plan(), ModePlan::Unknown);
+                let status = m.begin_refresh();
+                m.finish_refresh(
+                    status,
+                    Ok(DaemonStatus {
+                        state: "ready".into(),
+                        active_profile_id: Some("profile-a".into()),
+                        profile: Some("Alpha".into()),
+                        current_node: Some("Auto".into()),
+                        ..Default::default()
+                    }),
+                );
+                let list = m.begin_profile_list().unwrap();
+                m.finish_profile_list(
+                    list,
+                    Ok(profile_list(
+                        Some("profile-a"),
+                        vec![profile("profile-a", true, "Alpha")],
+                    )),
+                );
+            }
+            assert_eq!(m.mode_plan(), ModePlan::Pro);
+            for index in 0..4 {
+                assert_eq!(m.mode_plan().access(index, true), ModeAccess::Available);
+            }
+            let diag = m.mode_diagnostics();
+            assert!(diag.contains("tariff=Family Pro mapped=Pro effective=Pro"));
+            assert!(diag.contains("match=true"));
+            assert!(!diag.contains("profile-a"));
+            let refresh = m.begin_profile_target_refresh("profile-a").unwrap();
+            assert!(m.finish_profile_target_refresh(
+                refresh,
+                Ok(profile_list(
+                    Some("profile-a"),
+                    vec![profile("profile-a", true, "Updated")]
+                ))
+            ));
+            m.record_mode_access(&cabinet_access(" family\u{a0} PRO "));
+            assert!(m.finish_mode_lookup(
+                m.mode_lookup_ticket().unwrap(),
+                Ok(Some("profile-a".into()))
+            ));
+            assert_eq!(m.mode_plan(), ModePlan::Pro);
+        }
+    }
+
+    #[test]
+    fn tariff_cabinet_plan_changes_replace_verified_rights() {
+        let mut m = model_with_profiles();
+        m.set_mode_authenticated(true);
+        for (raw, plan, speed, pro) in [
+            ("🛡 Family Pro", ModePlan::Pro, true, true),
+            ("👨‍👩‍👧‍👦 Family", ModePlan::Standard, true, false),
+            ("🚀 Premium", ModePlan::Standard, true, false),
+            ("📱 Lite", ModePlan::Lite, false, false),
+            ("🛡 Premium Pro", ModePlan::Pro, true, true),
+            ("🛡 Lite Pro", ModePlan::Unknown, false, false),
+        ] {
+            m.record_mode_access(&cabinet_access(raw));
+            assert_eq!(m.mode_plan(), ModePlan::Unknown);
+            assert!(m.finish_mode_lookup(
+                m.mode_lookup_ticket().unwrap(),
+                Ok(Some("profile-a".into()))
+            ));
+            assert_eq!(m.catalog_presentation().mode_plan, plan);
+            for (index, allowed) in [true, speed, pro, pro].into_iter().enumerate() {
+                assert_eq!(
+                    m.mode_plan().access(index, true) == ModeAccess::Available,
+                    allowed,
+                    "{raw}/{index}"
+                );
+            }
+            if plan == ModePlan::Standard {
+                assert!(
+                    m.mode_diagnostics()
+                        .contains("mapped=Standard effective=Standard")
+                );
+                assert_eq!(
+                    m.mode_plan().access(1, false),
+                    ModeAccess::TemporarilyUnavailable
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tariff_family_pro_with_shield_requires_the_matching_profile() {
+        let mut m = model_with_profiles();
+        m.set_mode_authenticated(true);
+        m.record_mode_access(&cabinet_access("🛡️ Family Pro"));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(m.finish_mode_lookup(
+            m.mode_lookup_ticket().unwrap(),
+            Ok(Some("profile-a".into()))
+        ));
+        assert!(
+            m.mode_diagnostics()
+                .contains("tariff=Family Pro mapped=Pro effective=Pro")
+        );
+        for i in 0..4 {
+            assert_eq!(m.mode_plan().access(i, true), ModeAccess::Available);
+        }
+        let list = m.begin_profile_list().unwrap();
+        assert!(m.finish_profile_list(
+            list,
+            Ok(profile_list(
+                Some("profile-b"),
+                vec![
+                    profile("profile-a", false, "TerrieFlow"),
+                    profile("profile-b", true, "TerrieFlow"),
+                ]
+            ))
+        ));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(
+            m.mode_diagnostics()
+                .contains("speed=Unknown(profile-mismatch)")
+        );
+    }
+
+    #[test]
+    fn tariff_family_pro_mismatch_logout_and_stale_lookup_cannot_grant() {
+        let mut m = model_with_profiles();
+        m.set_mode_authenticated(true);
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        let old = m.mode_lookup_ticket().unwrap();
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        assert!(!m.finish_mode_lookup(old, Ok(Some("profile-a".into()))));
+        assert!(m.finish_mode_lookup(
+            m.mode_lookup_ticket().unwrap(),
+            Ok(Some("profile-b".into()))
+        ));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        let diag = m.mode_diagnostics();
+        for name in ["speed", "youtube", "availability"] {
+            assert!(diag.contains(&format!("{name}=Unknown(profile-mismatch)")));
+        }
+        let list = m.begin_profile_list().unwrap();
+        m.finish_profile_list(
+            list,
+            Ok(profile_list(
+                Some("profile-b"),
+                vec![profile("profile-b", true, "Beta")],
+            )),
+        );
+        assert_eq!(m.mode_plan(), ModePlan::Pro);
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        let ticket = m.mode_lookup_ticket().unwrap();
+        m.advance_profile_epoch();
+        assert!(!m.finish_mode_lookup(ticket, Ok(Some("profile-b".into()))));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        let ticket = m.mode_lookup_ticket().unwrap();
+        m.set_mode_authenticated(false);
+        assert!(!m.finish_mode_lookup(ticket, Ok(Some("profile-b".into()))));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+    }
+
+    #[test]
+    fn tariff_new_grants_require_fresh_proof_and_expiry_stays_blocked() {
+        let mut m = model_with_profiles();
+        m.set_mode_authenticated(true);
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        m.finish_mode_lookup(
+            m.mode_lookup_ticket().unwrap(),
+            Ok(Some("profile-a".into())),
+        );
+        assert_eq!(m.mode_plan(), ModePlan::Pro);
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        m.mode_link_unavailable();
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        let mut expired = cabinet_access("Family Pro");
+        expired.status = "expired".into();
+        m.record_mode_access(&expired);
+        m.mode_link_unavailable();
+        assert_eq!(m.mode_plan(), ModePlan::Expired);
+        assert!(!m.connect_route_allowed());
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        m.finish_mode_lookup(m.mode_lookup_ticket().unwrap(), Ok(None));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(m.catalog_presentation().account_profile_id.is_none());
+    }
+
+    #[test]
+    fn tariff_diagnostics_never_echo_untrusted_fields_or_error_bodies() {
+        let mut m = model_with_profiles();
+        m.set_mode_authenticated(true);
+        let marker = "https://synthetic.invalid/?token=test";
+        m.record_mode_access(&cabinet_access(marker));
+        assert!(m.finish_mode_lookup(
+            m.mode_lookup_ticket().unwrap(),
+            Err(crate::daemon::DaemonError::new(marker))
+        ));
+        let diag = m.mode_diagnostics();
+        assert!(diag.contains("tariff=unrecognized"));
+        assert!(diag.contains("Unknown(lookup-failed)"));
+        assert!(!diag.contains("synthetic"));
+        m.record_mode_access(&cabinet_access("Family Pro Max"));
+        m.finish_mode_lookup(
+            m.mode_lookup_ticket().unwrap(),
+            Ok(Some("profile-a".into())),
+        );
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(
+            m.mode_diagnostics()
+                .contains("Unknown(tariff-unrecognized)")
+        );
+    }
+
+    fn failed_mode_probe(m: &mut DesktopViewModel, label: &str, status: &str) {
+        m.active_profile_id = Some("cabinet".into());
+        m.bind_account_profile(Some("cabinet"));
+        m.update_mode_plan(ModePlan::Pro);
+        let group = m.catalog_groups.iter_mut().find(|g| g.is_primary).unwrap();
+        group.nodes[1].label = label.into();
+        let probe = m.begin_node_latency_request("opaque:node-c").unwrap();
+        m.finish_node_latency(
+            91,
+            &probe.node_ids,
+            probe.token,
+            Ok(DaemonLatencies {
+                entries: vec![DaemonLatencyEntry {
+                    status: status.into(),
+                    latency_ms: None,
+                    ..latency_entry("opaque:selected", "opaque:node-c", 0)
+                }],
+            }),
+        )
+        .unwrap();
+        let node = presented_node(m, "opaque:node-c");
+        assert_eq!(node.latency_tone, "danger");
+        assert_eq!(node.delay_ms, None);
+    }
+
+    #[test]
+    fn failed_mode_probe_keeps_live_switch_and_rollback_but_cannot_grant_access() {
+        for (index, label, key) in [
+            (0, "Автовыбор", "auto"),
+            (1, "Максимальная скорость", "speed"),
+            (2, "Албания YouTube без рекламы", "youtube"),
+            (3, "Максимальная доступность", "availability"),
+        ] {
+            for status in ["timeout", "error", "unavailable"] {
+                let mut m = connected_view_model_with_catalog();
+                failed_mode_probe(&mut m, label, status);
+                assert!(m.mode_diagnostics().contains(&format!("{key}=Available")));
+                let request = m
+                    .begin_node_selection("opaque:node-c")
+                    .expect("switch after failed probe");
+                assert_eq!(request.group_id, "opaque:selected");
+                assert_eq!(request.node_id, "opaque:node-c");
+                assert_eq!(request.revision, 91);
+                assert!(m.begin_node_selection("opaque:node-c").is_none());
+                m.finish_node_selection(request.token, Err(DaemonError::new("switch failed")))
+                    .unwrap();
+                assert!(presented_node(&m, "opaque:node-b").selected);
+                assert!(!presented_node(&m, "opaque:node-c").selected);
+                assert!(m.presentation().is_connected);
+                if index > 0 {
+                    m.update_mode_plan(if index == 1 {
+                        ModePlan::Lite
+                    } else {
+                        ModePlan::Standard
+                    });
+                    assert!(m.begin_node_selection("opaque:node-c").is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn failed_mode_probe_does_not_invalidate_saved_or_queued_selection() {
+        let mut m = warm_view_model_with_catalog(true);
+        failed_mode_probe(&mut m, "Максимальная скорость", "timeout");
+        m.update_mode_plan(ModePlan::Standard);
+        m.restore_route_preferences(
+            Some("opaque:selected"),
+            &BTreeMap::from([("opaque:selected".into(), "opaque:node-c".into())]),
+        );
+        assert!(presented_node(&m, "opaque:node-c").selected);
+        assert!(m.connect_route_allowed());
+        m.begin_node_selection("opaque:node-b");
+        m.restore_ready_node("opaque:node-c");
+        assert_eq!(m.queued_node_selections()[0].node_id, "opaque:node-c");
+        assert!(m.connect_route_allowed());
+        m.update_mode_plan(ModePlan::Lite);
+        assert!(!m.connect_route_allowed());
+    }
+
+    #[test]
+    fn tariff_restore_never_falls_back_or_auto_connects_until_a_valid_choice() {
+        let mut m = warm_view_model_with_catalog(true);
+        m.active_profile_id = Some("test".into());
+        m.bind_account_profile(Some("test"));
+        m.update_mode_plan(ModePlan::Standard);
+        m.catalog_groups
+            .iter_mut()
+            .find(|g| g.is_primary)
+            .unwrap()
+            .nodes[1]
+            .label = "Макс. доступность".into();
+        m.restore_ready_node("opaque:node-c");
+        assert!(m.queued_node_selections().is_empty());
+        assert!(!m.presentation().primary_enabled);
+        assert!(m.begin_primary_action().is_none());
+        m.begin_node_selection("opaque:node-b");
+        assert!(m.connect_route_allowed());
+        m.update_mode_plan(ModePlan::Pro);
+        m.restore_ready_node("opaque:node-c");
+        assert!(m.connect_route_allowed());
+        m.update_mode_plan(ModePlan::Standard);
+        assert!(m.begin_primary_action().is_none());
+    }
+
+    #[test]
+    fn tariff_transitions_and_expiration_replace_grants_in_place() {
+        let mut m = warm_view_model_with_catalog(true);
+        m.active_profile_id = Some("cabinet".into());
+        m.bind_account_profile(Some("cabinet"));
+        for (tariff, expected) in [
+            ("Lite", ModePlan::Lite),
+            ("Premium", ModePlan::Standard),
+            ("Premium Pro", ModePlan::Pro),
+            ("Premium", ModePlan::Standard),
+            ("Lite", ModePlan::Lite),
+            ("Premium Pro", ModePlan::Pro),
+            ("Family", ModePlan::Standard),
+            ("Family Pro", ModePlan::Pro),
+            ("Family", ModePlan::Standard),
+        ] {
+            m.update_mode_plan(ModePlan::confirmed("active", tariff));
+            assert_eq!(m.catalog_presentation().mode_plan, expected);
+        }
+        m.update_mode_plan(ModePlan::confirmed("expired", "Family Pro"));
+        assert!(!m.connect_route_allowed());
+        m.update_mode_plan(ModePlan::confirmed("active", "Family Pro"));
+        assert_eq!(m.mode_plan(), ModePlan::Pro);
+        m.mode_rights.until = Some(std::time::Instant::now());
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(m.connect_route_allowed());
+    }
+
+    #[test]
+    fn tariff_import_requires_the_explicit_cabinet_result_id() {
+        for (from_account, imported_id, expected) in [
+            (true, Some("p"), ModePlan::Pro),
+            (true, None, ModePlan::Unknown),
+            (true, Some("other"), ModePlan::Unknown),
+            (false, Some("p"), ModePlan::Unknown),
+        ] {
+            let mut m = DesktopViewModel::new(Arc::new(MockDaemonClient::ready()));
+            m.update_mode_plan(ModePlan::Pro);
+            let request = m.begin_import("https://subscription.invalid/test").unwrap();
+            m.finish_tagged_import(
+                request,
+                Ok(DaemonStatus {
+                    state: "ready".into(),
+                    active_profile_id: Some("p".into()),
+                    imported_profile_id: imported_id.map(str::to_owned),
+                    ..DaemonStatus::default()
+                }),
+                from_account,
+            );
+            m.active_profile_id = Some("p".into());
+            assert_eq!(m.mode_plan(), expected);
+        }
+    }
+
+    #[test]
+    fn tariff_grants_bind_to_one_profile_and_reject_a_successful_ping() {
+        let mut m = warm_view_model_with_catalog(true);
+        m.active_profile_id = Some("cabinet".into());
+        m.bind_account_profile(Some("cabinet"));
+        let group = m.catalog_groups.iter_mut().find(|g| g.is_primary).unwrap();
+        group.nodes[0].label = "🇫🇮 Финляндия".into();
+        group.nodes[1].label = "🚀 Максимальная скорость".into();
+        assert_eq!(group.nodes[1].delay_ms, Some(51));
+        for (plan, speed, pro) in [
+            ("Lite", false, false),
+            ("Premium", true, false),
+            ("Family", true, false),
+            ("Premium Pro", true, true),
+            ("Family Pro", true, true),
+        ] {
+            m.update_mode_plan(ModePlan::confirmed("active", plan));
+            let grant = m.mode_plan();
+            for (mode, allowed) in [true, speed, pro, pro].into_iter().enumerate() {
+                assert_eq!(
+                    grant.access(mode, true) == ModeAccess::Available,
+                    allowed,
+                    "{plan} {mode}"
+                );
+            }
+            assert!(m.route_allowed("opaque:selected", "opaque:node-b"));
+            assert_eq!(m.route_allowed("opaque:selected", "opaque:node-c"), speed);
+        }
+        m.active_profile_id = Some("manual".into());
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(m.begin_node_selection("opaque:node-c").is_none());
+        assert!(m.queued_node_selections().is_empty());
+        assert!(m.begin_node_latency_request("opaque:node-c").is_none());
+        m.active_profile_id = Some("cabinet".into());
+        m.begin_node_selection("opaque:node-c");
+        assert_eq!(m.queued_node_selections().len(), 1);
+        m.update_mode_plan(ModePlan::Lite);
+        assert!(!m.presentation().primary_enabled);
+        assert!(m.begin_primary_action().is_none());
+        m.begin_node_selection("opaque:node-b");
+        assert!(m.connect_route_allowed());
+    }
+
+    #[test]
+    fn tariff_stale_grace_missing_and_live_downgrade_do_not_grant_pro() {
+        let mut m = connected_view_model_with_catalog();
+        m.active_profile_id = Some("p".into());
+        m.bind_account_profile(Some("p"));
+        m.catalog_groups
+            .iter_mut()
+            .find(|g| g.is_primary)
+            .unwrap()
+            .nodes[1]
+            .label = "Макс. доступность".into();
+        for plan in [
+            ModePlan::confirmed("grace", "Premium Pro"),
+            ModePlan::confirmed("active", "Premium Pro Max"),
+            ModePlan::Checking,
+            ModePlan::Standard,
+            ModePlan::Expired,
+        ] {
+            m.update_mode_plan(plan);
+            assert!(m.begin_node_selection("opaque:node-c").is_none());
+            assert!(m.presentation().is_connected);
+        }
+        m.update_mode_plan(ModePlan::Pro);
+        assert_eq!(
+            m.mode_plan().access(3, false),
+            ModeAccess::TemporarilyUnavailable
+        );
+        assert!(m.begin_node_selection("opaque:node-c").is_some());
+        m.update_mode_plan(ModePlan::Standard);
+        assert!(!m.route_allowed("opaque:selected", "opaque:node-c"));
+        assert_eq!(m.presentation().primary_action, PrimaryAction::Disconnect);
     }
 
     #[test]

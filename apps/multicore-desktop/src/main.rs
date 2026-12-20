@@ -374,7 +374,7 @@ impl ProfilePreferenceReconciler {
                 model.resolve_route_preference_ids(group_key, node_key)
                 && model.select_catalog_group(&group_id)
             {
-                let _ = model.begin_node_selection(&node_id);
+                model.restore_ready_node(&node_id);
             }
         }
         let restored_group = selected_group_id
@@ -1013,6 +1013,7 @@ fn run_desktop(software_renderer: bool) -> Result<(), slint::PlatformError> {
         &ui,
         account_controller.clone(),
         pending_subscription_imports.clone(),
+        model.clone(),
     );
     account_controller.send(AccountCommand::Restore);
     // Ambient motion only while the window has focus; winit reports it once shown.
@@ -2944,11 +2945,6 @@ fn sync_tray_live_state(popup: &TrayPopup, main: &AppWindow) {
     mirror!(get_mode_rows, set_mode_rows, main.get_home_modes());
     mirror!(get_node_rows, set_node_rows, main.get_catalog_nodes());
     mirror!(
-        get_home_pro_restrictions,
-        set_home_pro_restrictions,
-        main.get_home_pro_restrictions()
-    );
-    mirror!(
         get_route_selection_enabled,
         set_route_selection_enabled,
         main.get_catalog_selection_enabled()
@@ -3693,12 +3689,107 @@ fn account_access_restore_requires_configuration(
     was_known && was_expired && !now_expired
 }
 
-/// «Локальный прокси: 127.0.0.1:PORT» in Settings and its copy action. The daemon saves the
-/// port at start and changes it only when another app took it, which a connect reveals.
+/// Drop pending ownership tags and grants together on logout.
+fn clear_mode_account(
+    model: &Arc<Mutex<DesktopViewModel>>,
+    pending: &Arc<Mutex<PendingSubscriptionImports>>,
+) {
+    pending
+        .lock()
+        .expect("pending subscription imports lock")
+        .account_urls
+        .clear();
+    let mut model = model.lock().expect("view model lock");
+    model.set_mode_authenticated(false);
+}
+
+fn enqueue_cabinet_import(
+    ui: &AppWindow,
+    pending: &Mutex<PendingSubscriptionImports>,
+    url: String,
+) {
+    if !pending
+        .lock()
+        .expect("pending subscription imports lock")
+        .enqueue_account(url)
+    {
+        ui.set_import_error(
+            tr!("Не удалось открыть ссылку подписки. Проверьте её и повторите попытку.").into(),
+        );
+        if ui.get_account_access_status() == "restoring" {
+            ui.set_account_status_check_loading(false);
+            ui.set_account_status_check_error(true);
+            ui.set_account_status_check_message(
+                tr!("Подписка активна, но конфигурацию пока не удалось восстановить").into(),
+            );
+        }
+    }
+}
+
+// Source lookup touches encrypted local storage. Never wait for it on the Slint thread.
+fn verify_cabinet_source(
+    ui: &AppWindow,
+    model: Arc<Mutex<DesktopViewModel>>,
+    pending: Arc<Mutex<PendingSubscriptionImports>>,
+    url: String,
+    import_if_missing: bool,
+) {
+    let (ticket, client) = {
+        let m = model.lock().expect("view model lock");
+        let Some(ticket) = m.mode_lookup_ticket() else {
+            return;
+        };
+        (ticket, m.daemon_client())
+    };
+    if ui.get_account_access_status() == "restoring" {
+        // Renewal must still fetch the fresh configuration before unblocking VPN.
+        enqueue_cabinet_import(ui, &pending, url);
+        return;
+    }
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let mut result = client.match_subscription_source(&url);
+        // The local service may still be starting when the cabinet responds.
+        for delay in [500, 1500] {
+            if result.is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(delay));
+            if model.lock().expect("view model lock").mode_lookup_ticket() != Some(ticket) {
+                break;
+            }
+            result = client.match_subscription_source(&url);
+        }
+        let missing = matches!(result, Ok(None));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut m = model.lock().expect("view model lock");
+            if !m.finish_mode_lookup(ticket, result) {
+                // Source edit, profile switch or a newer session/check overtook us.
+                let profile_changed = m
+                    .mode_lookup_ticket()
+                    .is_some_and(|(generation, _)| generation == ticket.0);
+                drop(m);
+                if profile_changed {
+                    ui.invoke_account_background_refresh();
+                }
+                return;
+            }
+            let initial_import = missing && import_if_missing && m.active_profile_id().is_none();
+            drop(m);
+            if initial_import {
+                enqueue_cabinet_import(&ui, &pending, url);
+            }
+            apply_latest_snapshot(&ui, &model);
+        });
+    });
+}
+
 fn wire_account(
     ui: &AppWindow,
     controller: Rc<AccountController>,
     pending: Arc<Mutex<PendingSubscriptionImports>>,
+    model: Arc<Mutex<DesktopViewModel>>,
 ) -> Timer {
     let login = controller.clone();
     ui.on_account_login(move || login.send(AccountCommand::Login));
@@ -3732,11 +3823,14 @@ fn wire_account(
     ui.on_account_background_refresh(move || {
         background_refresh.request_subscription_check();
     });
+    let logout_model = model.clone();
+    let logout_pending = pending.clone();
     let logout = controller.clone();
     let logout_requested = status_check_requested.clone();
     let logout_weak = ui.as_weak();
     ui.on_account_logout(move || {
         logout_requested.set(false);
+        clear_mode_account(&logout_model, &logout_pending);
         if let Some(ui) = logout_weak.upgrade() {
             ui.set_account_status_check_loading(false);
         }
@@ -3758,10 +3852,12 @@ fn wire_account(
     let next_subscription_check = Rc::new(Cell::new(Instant::now() + Duration::from_secs(5 * 60)));
     let subscription_check_failures = Rc::new(Cell::new(0_u8));
     let mut previous_phase = String::new();
+    let mut previous_plan = view_model::ModePlan::Unknown;
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(ui) = weak.upgrade() else {
             return;
         };
+        let mut permissions_changed = false;
         while let Some(event) = controller.try_event() {
             match event {
                 AccountEvent::State(state) => {
@@ -3770,7 +3866,14 @@ fn wire_account(
                         && state.phase != "refreshing";
                     previous_phase = state.phase.to_owned();
                     apply_account_state(&ui, &state);
-                    if !state.authenticated {
+                    if state.authenticated {
+                        model
+                            .lock()
+                            .expect("view model lock")
+                            .set_mode_authenticated(true);
+                    } else {
+                        clear_mode_account(&model, &pending);
+                        permissions_changed = true;
                         ui.set_account_access_known(false);
                         ui.set_account_access_expired(false);
                         ui.set_account_access_status("".into());
@@ -3798,26 +3901,32 @@ fn wire_account(
                 AccountEvent::OpenBrowser(url) => {
                     let _ = webbrowser::open(&url);
                 }
-                AccountEvent::ImportSubscription(url) => {
-                    if !pending
-                        .lock()
-                        .expect("pending subscription imports lock")
-                        .enqueue_account(url)
-                    {
-                        ui.set_import_error(
-                            tr!("Не удалось открыть ссылку подписки. Проверьте её и повторите попытку.").into(),
-                        );
-                        if ui.get_account_access_status() == "restoring" {
-                            ui.set_account_status_check_loading(false);
-                            ui.set_account_status_check_error(true);
-                            ui.set_account_status_check_message(
-                                tr!("Подписка активна, но конфигурацию пока не удалось восстановить")
-                                    .into(),
-                            );
-                        }
-                    }
+                AccountEvent::SubscriptionSource {
+                    url,
+                    import_if_missing,
+                } => {
+                    verify_cabinet_source(
+                        &ui,
+                        model.clone(),
+                        pending.clone(),
+                        url,
+                        import_if_missing,
+                    );
                 }
                 AccountEvent::SubscriptionAccess(access) => {
+                    if !ui.get_account_authenticated() {
+                        continue;
+                    }
+                    pending
+                        .lock()
+                        .expect("pending subscription imports lock")
+                        .account_urls
+                        .clear();
+                    model
+                        .lock()
+                        .expect("view model lock")
+                        .record_mode_access(&access);
+                    permissions_changed = true;
                     let expired = access.blocks_routes();
                     let was_known = ui.get_account_access_known();
                     let was_expired = was_known && ui.get_account_access_expired();
@@ -3831,10 +3940,20 @@ fn wire_account(
                         ui.set_account_access_expired(expired);
                     }
                     ui.set_account_access_status(
-                        if restoring_access { "restoring" } else { access.status.as_str() }.into(),
+                        if restoring_access {
+                            "restoring"
+                        } else {
+                            access.status.as_str()
+                        }
+                        .into(),
                     );
                     ui.set_account_access_pending_status(
-                        if restoring_access { access.status.as_str() } else { "" }.into(),
+                        if restoring_access {
+                            access.status.as_str()
+                        } else {
+                            ""
+                        }
+                        .into(),
                     );
                     ui.set_account_access_plan(access.tariff_name.into());
                     ui.set_account_access_end_date(access.end_date.clone().into());
@@ -3884,14 +4003,17 @@ fn wire_account(
                     }
                 }
                 AccountEvent::SubscriptionAccessUnavailable => {
+                    model
+                        .lock()
+                        .expect("view model lock")
+                        .mode_access_unavailable();
+                    permissions_changed = true;
                     ui.set_account_access_stale(true);
                     ui.set_account_status_check_loading(false);
                     let failures = subscription_check_failures.get().saturating_add(1).min(5);
                     subscription_check_failures.set(failures);
-                    next_subscription_check.set(
-                        Instant::now()
-                            + account_subscription_retry_backoff(failures),
-                    );
+                    next_subscription_check
+                        .set(Instant::now() + account_subscription_retry_backoff(failures));
                     if status_check_requested.replace(false) {
                         ui.set_account_status_check_error(true);
                         ui.set_account_status_check_message(
@@ -3904,18 +4026,35 @@ fn wire_account(
                     }
                 }
                 AccountEvent::SubscriptionCheckStarted => {
+                    model
+                        .lock()
+                        .expect("view model lock")
+                        .update_mode_plan(view_model::ModePlan::Checking);
+                    permissions_changed = true;
                     ui.set_account_status_check_loading(true);
                 }
                 AccountEvent::SubscriptionLinkUnavailable => {
+                    model
+                        .lock()
+                        .expect("view model lock")
+                        .mode_link_unavailable();
+                    next_subscription_check
+                        .set(Instant::now() + account_subscription_retry_backoff(1));
                     if ui.get_account_access_status() == "restoring" {
                         ui.set_account_status_check_loading(false);
                         ui.set_account_status_check_error(true);
                         ui.set_account_status_check_message(
-                            tr!("Подписка активна, но конфигурацию пока не удалось восстановить").into(),
+                            tr!("Подписка активна, но конфигурацию пока не удалось восстановить")
+                                .into(),
                         );
                     }
                 }
             }
+        }
+        let current_plan = model.lock().expect("view model lock").mode_plan();
+        if permissions_changed || previous_plan != current_plan {
+            previous_plan = current_plan;
+            apply_latest_snapshot(&ui, &model);
         }
         if ui.get_account_authenticated()
             && !ui.get_account_status_check_loading()
@@ -5037,12 +5176,14 @@ fn wire_route_search(ui: &AppWindow, model: Arc<Mutex<DesktopViewModel>>) {
         let Some(ui) = weak.upgrade() else {
             return;
         };
-        // Same path as the tray: switch the viewed group first, then pick the node there.
-        let selected_group = model
-            .lock()
-            .expect("view model lock")
-            .catalog_presentation()
-            .selected_group_id;
+        // Reject stale or forged results before changing the viewed group.
+        let selected_group = {
+            let model = model.lock().expect("view model lock");
+            if !model.route_allowed(group_id.as_str(), node_id.as_str()) {
+                return;
+            }
+            model.catalog_presentation().selected_group_id
+        };
         if selected_group.as_deref() != Some(group_id.as_str()) {
             ui.invoke_select_catalog_group(group_id);
         }
@@ -5535,6 +5676,8 @@ fn diagnostics_export(model: &Arc<Mutex<DesktopViewModel>>) -> String {
         .lock()
         .expect("view model lock")
         .diagnostics_export_text();
+    text.push_str("\n\n--- mode access ---\n");
+    text.push_str(&model.lock().expect("view model lock").mode_diagnostics());
     // Failures in the desktop-to-local-daemon HTTP call itself (couldn't
     // connect, response didn't parse, ...) never produce a daemon-side
     // event - the daemon has no way to know its own response failed to
@@ -5786,26 +5929,17 @@ fn run_import(
         // Automatic imports are dispatched while the UI timer briefly owns
         // the pending queue. Resolve the account tag on this worker only
         // after the timer callback returned and released that lock.
-        let account_import = pending
-            .lock()
-            .expect("pending subscription imports lock")
-            .is_account_url(&url);
         let result = client.import_subscription(&url);
         let import_succeeded = result.is_ok();
-        let account_profile_id = account_import
-            .then(|| {
-                result.as_ref().ok().and_then(|status| {
-                    status
-                        .imported_profile_id
-                        .clone()
-                        .or_else(|| status.active_profile_id.clone())
-                })
-            })
-            .flatten();
-        {
+        // Recheck the tag after I/O: logout may have revoked it while the
+        // request was running. Never infer ownership from the active profile.
+        let account_import = {
+            let queue = pending.lock().expect("pending subscription imports lock");
+            let account_import = queue.is_account_url(&url);
             let mut model = model.lock().expect("view model lock");
-            model.finish_import(mutation, result);
-        }
+            model.finish_tagged_import(mutation, result, account_import);
+            account_import
+        };
         let _ = slint::invoke_from_event_loop(move || {
             let (queue_outcome, next_host) = {
                 let mut pending = pending.lock().expect("pending subscription imports lock");
@@ -5814,9 +5948,6 @@ fn run_import(
                 (outcome, next_host)
             };
             if let Some(ui) = weak.upgrade() {
-                if let Some(profile_id) = account_profile_id {
-                    ui.set_account_profile_id(profile_id.into());
-                }
                 let current = apply_latest_snapshot(&ui, &model);
                 let restoring_access =
                     account_import && ui.get_account_access_status() == "restoring";
@@ -5828,6 +5959,9 @@ fn run_import(
                     PendingImportOutcome::Succeeded | PendingImportOutcome::Failed
                 ) {
                     ui.set_deep_link_import_host(next_host.unwrap_or_default().into());
+                }
+                if import_succeeded && !account_import && ui.get_account_authenticated() {
+                    ui.invoke_account_background_refresh();
                 }
                 if import_succeeded && !current.import_pending {
                     ui.set_import_success_serial(ui.get_import_success_serial().wrapping_add(1));
@@ -5883,12 +6017,27 @@ fn run_connect(
     tun: bool,
 ) {
     thread::spawn(move || {
-        let result = client.connect_with_tun(tun);
+        let allowed = model
+            .lock()
+            .expect("view model lock")
+            .connect_route_allowed();
+        let result = if allowed {
+            client.connect_with_tun(tun)
+        } else {
+            Err(daemon::DaemonError::new("route unavailable"))
+        };
         let connect_succeeded = result.is_ok();
         let queued_results = if connect_succeeded {
             queued
                 .iter()
                 .map(|queued| {
+                    if !model
+                        .lock()
+                        .expect("view model lock")
+                        .route_allowed(&queued.group_id, &queued.node_id)
+                    {
+                        return Err(daemon::DaemonError::new("route unavailable"));
+                    }
                     client.select_node(&queued.group_id, queued.revision, &queued.node_id)
                 })
                 .collect()
@@ -5959,14 +6108,17 @@ fn run_profile_target_refresh(
 ) {
     thread::spawn(move || {
         let result = client.refresh_subscription_by_id(&profile_id);
-        let current = {
+        let (current, succeeded) = {
             let mut model = model.lock().expect("view model lock");
-            model.finish_profile_target_refresh(token, result);
-            snapshot(&model)
+            let succeeded = model.finish_profile_target_refresh(token, result);
+            (snapshot(&model), succeeded)
         };
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade() {
                 apply_snapshot(&ui, &current);
+                if succeeded && ui.get_account_authenticated() {
+                    ui.invoke_account_background_refresh();
+                }
             }
             advance_profile_reconciliation(weak, model, profile_preferences, false);
         });
@@ -5993,6 +6145,9 @@ fn run_profile_source_edit(
             if let Some(ui) = weak.upgrade() {
                 apply_snapshot(&ui, &current);
                 if succeeded {
+                    if ui.get_account_authenticated() {
+                        ui.invoke_account_background_refresh();
+                    }
                     ui.set_profile_edit_id("".into());
                     ui.set_profile_edit_draft("".into());
                 }
@@ -6594,10 +6749,17 @@ fn run_node_selection(
     request: NodeSelectionRequest,
 ) {
     thread::spawn(move || {
-        let result =
+        let allowed = model
+            .lock()
+            .expect("view model lock")
+            .route_allowed(&request.group_id, &request.node_id);
+        let result = if allowed {
             request
                 .client
-                .select_node(&request.group_id, request.revision, &request.node_id);
+                .select_node(&request.group_id, request.revision, &request.node_id)
+        } else {
+            Err(daemon::DaemonError::new("route unavailable"))
+        };
         let completion = {
             let mut model = model.lock().expect("view model lock");
             model
@@ -7123,6 +7285,14 @@ fn apply_snapshot(ui: &AppWindow, snapshot: &UiSnapshot) {
     )));
     ui.set_conflicting_apps_banner_visible(snapshot.conflicting_apps.visible);
     ui.set_conflicting_apps_message(snapshot.conflicting_apps.message.clone().into());
+    ui.set_account_profile_id(
+        snapshot
+            .catalog
+            .account_profile_id
+            .as_deref()
+            .unwrap_or_default()
+            .into(),
+    );
     apply_catalog(ui, &snapshot.catalog);
     ui.set_active_panel(
         match snapshot.panel {
@@ -7213,21 +7383,39 @@ fn apply_catalog(ui: &AppWindow, catalog: &CatalogPresentation) {
     );
     let modes = (0..view_model::HOME_MODE_COUNT)
         .map(|index| {
-            let Some((group, node)) =
-                bindings.and_then(|(group, modes)| modes[index].map(|node| (group, node)))
-            else {
-                return UiHomeMode::default();
+            use view_model::ModeAccess;
+            let binding =
+                bindings.and_then(|(group, modes)| modes[index].map(|node| (group, node)));
+            let access = catalog.mode_plan.access(index, binding.is_some());
+            let code = match access {
+                ModeAccess::Available => "",
+                ModeAccess::RequiresPremium => "Premium",
+                ModeAccess::RequiresPro => "Pro",
+                ModeAccess::Unknown => "unknown",
+                ModeAccess::Checking => "checking",
+                ModeAccess::TemporarilyUnavailable if catalog.loading => "checking",
+                ModeAccess::TemporarilyUnavailable => "unavailable",
             };
-            UiHomeMode {
-                group_id: group.id.as_str().into(),
-                node_id: node.id.as_str().into(),
-                selected: node.selected,
-                latency: node
-                    .delay_ms
-                    .map(|delay| delay.to_string().into())
-                    .unwrap_or_default(),
-                latency_tone: node.latency_tone.as_str().into(),
+            let mut row = UiHomeMode {
+                access: code.into(),
+                ..Default::default()
+            };
+            // Only dispatchable rows receive action IDs or a latency. The original
+            // catalog retains every route, including the selected locked one.
+            if let Some((group, node)) = binding
+                && access == ModeAccess::Available
+            {
+                row.group_id = group.id.as_str().into();
+                row.node_id = node.id.as_str().into();
+                row.selected = node.selected;
+                row.latency = match node.delay_ms {
+                    Some(delay) => delay.to_string().into(),
+                    None if node.latency_tone == "danger" => "—".into(),
+                    None => Default::default(),
+                };
+                row.latency_tone = node.latency_tone.as_str().into();
             }
+            row
         })
         .collect::<Vec<_>>();
     let route_mode = view_model::home_mode_alias(ui.get_node_name().as_str())
@@ -7238,8 +7426,8 @@ fn apply_catalog(ui: &AppWindow, catalog: &CatalogPresentation) {
         ui.set_home_modes(modes);
     }
 
-    // Keep the country list independent of the selected group. Route search still
-    // uses every group in the catalog, including routes excluded from this list.
+    // Search and Quick Panel share these logical country rows. Never expose a mode
+    // as a country when a binding is missing or ambiguous.
     let mut nodes = Vec::new();
     for group in &catalog.search_groups {
         let primary = catalog.primary_group_id.as_ref() == Some(&group.id);
@@ -7247,10 +7435,7 @@ fn apply_catalog(ui: &AppWindow, catalog: &CatalogPresentation) {
             continue;
         }
         for node in &group.nodes {
-            if primary
-                && bindings
-                    .is_some_and(|(_, modes)| modes.iter().flatten().any(|mode| mode.id == node.id))
-            {
+            if view_model::home_mode_alias(&node.label).is_some() {
                 continue;
             }
             let display = derive_catalog_display(&node.label, CatalogDisplayKind::Node);
@@ -7465,7 +7650,8 @@ mod window_tests {
             "font-family: Theme.mono-font-family;",
             "connect-card := Rectangle",
             "routes := ListView",
-            "HomeModeLabels.pro-restricted",
+            "HomeModeLabels.badge(root.binding.access)",
+            "HomeModeLabels.reason(self.binding.access)",
             "home-v2: true;",
             "route-selection-pending",
         ] {

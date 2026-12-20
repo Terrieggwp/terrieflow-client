@@ -15,6 +15,7 @@ export struct UiCatalogNode {
 }
 
 export struct UiHomeMode {
+    access: string,
     group-id: string,
     node-id: string,
     selected: bool,
@@ -23,8 +24,16 @@ export struct UiHomeMode {
 }
 
 export global HomeModeLabels {
-    public pure function pro-restricted(mode: int, unavailable: bool, plan-restricted: bool) -> bool {
-        return mode >= 2 && unavailable && plan-restricted;
+    public pure function badge(access: string) -> string {
+        return access == "Premium" || access == "Pro" ? access : "";
+    }
+
+    public pure function reason(access: string) -> string {
+        return access == "Premium" ? @tr("Доступно начиная с тарифа Premium")
+            : access == "Pro" ? @tr("Доступно пользователям Pro-тарифов")
+            : access == "unknown" ? @tr("Доступ не подтверждён. Обновите данные аккаунта.")
+            : access == "checking" ? @tr("Проверяем доступ…")
+            : @tr("Временно недоступен");
     }
 
     public pure function title(mode: int) -> string {
@@ -214,12 +223,13 @@ export component HomeConnection inherits Rectangle {
 }
 
 export component HomeModeProBadge inherits Rectangle {
-    width: 31px;
+    in property <string> label;
+    width: root.label == "Premium" ? 61px : 31px;
     height: 18px;
     border-radius: 5px;
     background: Theme.light ? #ece6fc : #241b3a;
     Text {
-        text: "Pro";
+        text: root.label;
         font-size: 11px;
         font-weight: 600;
         color: Theme.light ? #6e4fd0 : #b79cff;
@@ -231,7 +241,9 @@ export component HomeModeProBadge inherits Rectangle {
 export component HomeModeTile inherits FocusScope {
     in property <int> mode;
     in property <bool> unavailable;
-    in property <bool> pro-restricted;
+    in property <string> access;
+    private property <string> badge: HomeModeLabels.badge(root.access);
+    out property <bool> restricted: root.badge != "";
     out property <bool> hovered: tile-touch.has-hover;
     in property <string> unavailable-text;
     in property <string> latency;
@@ -241,8 +253,8 @@ export component HomeModeTile inherits FocusScope {
     focus-on-click: true;
     focus-on-tab-navigation: true;
     accessible-role: button;
-    accessible-label: HomeModeLabels.title(root.mode) + (root.pro-restricted ? " Pro" : "");
-    accessible-description: root.pro-restricted ? @tr("Доступно пользователям Pro-тарифов")
+    accessible-label: HomeModeLabels.title(root.mode) + (root.restricted ? " " + root.badge : "");
+    accessible-description: root.restricted ? HomeModeLabels.reason(root.access)
         : root.unavailable ? root.unavailable-text : HomeModeLabels.description(root.mode);
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.activated(); } }
@@ -271,7 +283,7 @@ export component HomeModeTile inherits FocusScope {
                     colorize: root.selected ? Theme.accent : Theme.text-muted;
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if root.pro-restricted: HomeModeProBadge {}
+                if root.restricted: HomeModeProBadge { label: root.badge;}
                 if !root.unavailable && root.latency != "": Text {
                     text: root.latency;
                     font-family: Theme.mono-font-family;
@@ -291,7 +303,8 @@ export component HomeModeTile inherits FocusScope {
                 accessible-role: none;
             }
             Text {
-                text: root.unavailable && !root.pro-restricted ? root.unavailable-text : HomeModeLabels.description(root.mode);
+                text: root.access == "unknown" ? @tr("Доступ не подтверждён")
+                    : root.unavailable && !root.restricted ? root.unavailable-text : HomeModeLabels.description(root.mode);
                 font-size: 12px;
                 color: Theme.text-muted;
                 wrap: word-wrap;
@@ -301,8 +314,8 @@ export component HomeModeTile inherits FocusScope {
         }
     }
     tile-touch := TouchArea {
-        enabled: root.enabled || root.pro-restricted;
+        enabled: root.enabled || root.restricted || root.access == "unknown";
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if (root.enabled) { root.activated(); } }
+        clicked => { if (root.enabled) { root.focus(); root.activated(); } }
     }
 }

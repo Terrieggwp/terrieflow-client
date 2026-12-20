@@ -1100,7 +1100,9 @@ component RouteSearchRow inherits Rectangle {
     in property <string> matched;
     in property <string> suffix;
     in property <int> mode-index: -1;
-    in property <bool> pro-restricted;
+    in property <string> access;
+    private property <string> badge: HomeModeLabels.badge(root.access);
+    out property <bool> restricted: root.badge != "";
     in property <string> status;
     out property <bool> hovered: result-touch.has-hover;
     in property <string> latency-text;
@@ -1126,10 +1128,10 @@ component RouteSearchRow inherits Rectangle {
     border-radius: result-focus.has-focus ? 10px : 0px;
     clip: true;
     accessible-role: button;
-    accessible-label: root.prefix + root.matched + root.suffix + (root.pro-restricted ? " Pro" : "")
+    accessible-label: root.prefix + root.matched + root.suffix + (root.restricted ? " " + root.badge : "")
         + (root.latency-text == "" ? "" : ", " + root.latency-text)
         + (root.selected ? @tr(", выбрано") : "");
-    accessible-description: root.pro-restricted ? @tr("Доступно пользователям Pro-тарифов") : root.status;
+    accessible-description: root.restricted ? HomeModeLabels.reason(root.access) : root.status;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.activated(); } }
     animate background { duration: 140ms; easing: ease-out; }
@@ -1175,7 +1177,7 @@ component RouteSearchRow inherits Rectangle {
 
     HorizontalLayout {
         x: 56px;
-        width: Math.max(0px, result-latency.x - self.x - (root.pro-restricted ? 41px : 10px));
+        width: Math.max(0px, result-latency.x - self.x - (root.restricted ? 71px : 10px));
         y: root.status == "" ? 0px : 4px;
         height: root.status == "" ? parent.height : 22px;
         alignment: start;
@@ -1199,14 +1201,14 @@ component RouteSearchRow inherits Rectangle {
         accessible-role: none;
     }
 
-    if root.pro-restricted: HomeModeProBadge {
+    if root.restricted: HomeModeProBadge { label: root.badge;
         x: parent.width - self.width - 20px;
         y: (parent.height - self.height) / 2;
     }
 
     if root.status != "": Text {
         x: 56px; y: 25px;
-        width: Math.max(0px, parent.width - self.x - (root.pro-restricted ? 63px : 18px));
+        width: Math.max(0px, parent.width - self.x - (root.restricted ? 93px : 18px));
         height: 18px;
         text: root.status;
         color: Theme.text-muted;
@@ -1257,7 +1259,7 @@ component RouteSearchRow inherits Rectangle {
             return reject;
         }
         result-touch := TouchArea {
-            enabled: root.enabled || root.pro-restricted;
+            enabled: root.enabled || root.restricted;
             clicked => { if (root.enabled) { root.activated(); } }
         }
     }
@@ -1485,7 +1487,7 @@ export component AppWindow inherits Window {
         && (root.tooltip-owner == "management" ? root.visible-page == "subscriptions" && !root.profile-menu-open
             : root.tooltip-owner == "search-mode" ?
                 root.visible-page == "home" && root.route-search-open && root.visible-modal == "" && !root.profile-menu-open
-            : root.tooltip-owner == "home-mode-2" || root.tooltip-owner == "home-mode-3" ?
+            : root.tooltip-owner == "home-mode-1" || root.tooltip-owner == "home-mode-2" || root.tooltip-owner == "home-mode-3" ?
                 root.visible-page == "home" && root.visible-modal == "" && !root.profile-menu-open
             : root.tooltip-owner == "chip" ? root.has-profile && !root.profile-menu-open : root.profile-menu-open);
     function show-tooltip(owner: string, text: string, anchor-x: length, anchor-y: length, anchor-height: length, align-end: bool) {
@@ -1599,7 +1601,7 @@ export component AppWindow inherits Window {
     private property <int> first-run-trigger-focus-serial: 0;
     private property <int> power-action-focus-serial: 0;
     in property <bool> update-available: false;
-    in property <string> update-status: "TerrieFlow 1.0.0";
+    in property <string> update-status: "TerrieFlow 1.0.1";
     in property <string> update-detail: @tr("Канал обновлений не настроен");
     in property <string> update-action-label;
     in property <bool> update-action-enabled: false;
@@ -1910,18 +1912,6 @@ export component AppWindow inherits Window {
     // (group id, node id): selects a route in any group and closes search.
     callback choose-route-search-hit(string, string);
     private property <bool> home-route-choice-enabled: root.catalog-selection-enabled && !root.profile-menu-open;
-    private property <string> home-mode-unavailable-text: root.catalog-loading ? @tr("Загрузка…") : @tr("Временно недоступен");
-
-    out property <bool> home-pro-restrictions: !root.catalog-loading && root.catalog-error == ""
-        && root.account-access-known && root.account-access-status == "active"
-        && root.account-authenticated && root.account-profile-id != ""
-        && root.active-profile-id == root.account-profile-id
-        && (root.account-access-plan.to-lowercase() == "lite" || root.account-access-plan.to-lowercase() == "premium");
-
-    pure function home-mode-pro-restricted(index: int, unavailable: bool) -> bool {
-        return HomeModeLabels.pro-restricted(index, unavailable, root.home-pro-restrictions);
-    }
-
     function choose-home-route(group-id: string, node-id: string) {
         if (group-id == "") { root.select-catalog-node(node-id); }
         else { root.choose-route-search-hit(group-id, node-id); }
@@ -3648,18 +3638,18 @@ export component AppWindow inherits Window {
                                         latency: self.binding.latency;
                                         latency-tone: self.binding.latency-tone;
                                         unavailable: self.binding.node-id == "";
-                                        pro-restricted: root.home-mode-pro-restricted(index, self.unavailable);
-                                        unavailable-text: root.home-mode-unavailable-text;
+                                        access: self.binding.access;
+                                        unavailable-text: HomeModeLabels.reason(self.access);
                                         changed hovered => {
-                                            if (self.hovered && self.pro-restricted) {
-                                                root.show-tooltip("home-mode-" + index, @tr("Доступно пользователям Pro-тарифов"),
+                                            if (self.hovered && (self.restricted || self.access == "unknown")) {
+                                                root.show-tooltip("home-mode-" + index, HomeModeLabels.reason(self.access),
                                                     self.absolute-position.x, self.absolute-position.y, self.height, false);
                                             } else {
                                                 root.hide-tooltip("home-mode-" + index);
                                             }
                                         }
-                                        changed pro-restricted => {
-                                            if (!self.pro-restricted) { root.hide-tooltip("home-mode-" + index); }
+                                        changed restricted => {
+                                            if (!self.restricted) { root.hide-tooltip("home-mode-" + index); }
                                         }
                                         enabled: !self.unavailable && root.home-route-choice-enabled;
                                         activated => { root.choose-home-route(self.binding.group-id, self.binding.node-id); }
@@ -3815,21 +3805,21 @@ export component AppWindow inherits Window {
                                     matched: hit.matched;
                                     suffix: hit.suffix;
                                     mode-index: hit.mode-index;
-                                    pro-restricted: hit.mode-index >= 0 && root.home-mode-pro-restricted(hit.mode-index, hit.node-id == "");
+                                    access: hit.mode-index >= 0 ? root.home-modes[hit.mode-index].access : "";
                                     status: hit.needs-choice ? @tr("Выберите маршрут в списке стран")
                                         : hit.mode-index < 0 ? ""
-                                        : hit.node-id == "" && !self.pro-restricted ? root.home-mode-unavailable-text
+                                        : hit.node-id == "" && !self.restricted ? HomeModeLabels.reason(self.access)
                                         : HomeModeLabels.description(hit.mode-index);
                                     changed hovered => {
-                                        if (self.hovered && self.pro-restricted) {
-                                            root.show-tooltip("search-mode", @tr("Доступно пользователям Pro-тарифов"),
+                                        if (self.hovered && self.restricted) {
+                                            root.show-tooltip("search-mode", HomeModeLabels.reason(self.access),
                                                 self.absolute-position.x, self.absolute-position.y, self.height, false);
-                                        } else if (self.pro-restricted) {
+                                        } else if (self.restricted) {
                                             root.hide-tooltip("search-mode");
                                         }
                                     }
-                                    changed pro-restricted => {
-                                        if (!self.pro-restricted && self.hovered) { root.hide-tooltip("search-mode"); }
+                                    changed restricted => {
+                                        if (!self.restricted && self.hovered) { root.hide-tooltip("search-mode"); }
                                     }
                                     latency-text: hit.latency-text;
                                     latency-tone: hit.latency-tone;

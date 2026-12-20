@@ -640,6 +640,10 @@ pub trait DaemonClient: Send + Sync {
     /// POST /v1/subscriptions/import with `{ "url": "…" }`.
     fn import_subscription(&self, url: &str) -> Result<DaemonStatus, DaemonError>;
 
+    fn match_subscription_source(&self, _source: &str) -> Result<Option<String>, DaemonError> {
+        Err(DaemonError::new("Subscription source lookup unavailable."))
+    }
+
     /// POST /v1/subscriptions/refresh. The saved source URL never leaves the daemon.
     fn refresh_subscription(&self) -> Result<DaemonStatus, DaemonError> {
         Err(DaemonError::new(tr!("Обновление подписки недоступно.")))
@@ -1307,6 +1311,16 @@ impl DaemonClient for HttpDaemonClient {
                 .post(self.endpoint("/v1/subscriptions/import"))
                 .timeout(self.subscription_mutation_timeout)
                 .json(&ImportRequest { url }),
+        )
+    }
+
+    fn match_subscription_source(&self, source: &str) -> Result<Option<String>, DaemonError> {
+        self.send_profile_json(
+            self.http
+                .post(self.endpoint("/v1/subscriptions/import"))
+                .timeout(self.subscription_mutation_timeout)
+                .json(&serde_json::json!({"match_source": source})),
+            STATUS_RESPONSE_LIMIT_BYTES,
         )
     }
 
