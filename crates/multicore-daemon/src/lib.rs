@@ -1171,6 +1171,9 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         request: ImportSubscriptionRequest,
     ) -> Result<StatusDto, BackendError>;
+    async fn guest_entitlements(&self, _id: ProfileId) -> Option<GuestRights> {
+        None
+    }
     async fn match_subscription_source(
         &self,
         _source: &str,
@@ -1366,6 +1369,10 @@ fn build_router_shared(
         .route("/selections/{group_id}", put(select_node))
         .route("/subscriptions", get(list_subscriptions))
         .route("/subscriptions/import", post(import_subscription))
+        .route(
+            "/subscriptions/{profile_id}/entitlements",
+            post(guest_entitlements),
+        )
         .route("/subscriptions/refresh", post(refresh_subscription))
         .route(
             "/subscriptions/{profile_id}/activate",
@@ -1959,6 +1966,115 @@ fn profile_not_found() -> ApiError {
 enum SubscriptionImportBody {
     Match { match_source: String },
     Import { url: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestRights {
+    status: String,
+    plan: String,
+    allowed_modes: Vec<String>,
+    ttl_seconds: u64,
+}
+
+fn guest_digest(source: &str) -> Option<[u8; 32]> {
+    let token = source.strip_prefix("https://sub.terrievless.shop/")?;
+    ((16..=64).contains(&token.len())
+        && token
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+    .then(|| Sha256::digest(source.as_bytes()).into())
+}
+
+impl GuestRights {
+    fn valid(&self) -> bool {
+        let count = match self.plan.as_str() {
+            "lite" => 1,
+            "premium" | "family" => 2,
+            "premium_pro" | "family_pro" => 4,
+            _ => return false,
+        };
+        self.status == "active"
+            && (1..=60).contains(&self.ttl_seconds)
+            && self.allowed_modes == ["auto", "speed", "youtube", "availability"][..count]
+    }
+}
+
+async fn fetch_guest_rights(proof: [u8; 32]) -> Option<GuestRights> {
+    let mut response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .https_only(true)
+        .build()
+        .ok()?
+        .post("https://cp.terrieflow.shop/api/cabinet/public/v1/subscription/entitlements")
+        .header("Content-Type", "application/octet-stream")
+        .body(proof.to_vec())
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > 1024 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let rights: GuestRights = serde_json::from_slice(&body).ok()?;
+    rights.valid().then_some(rights)
+}
+
+async fn guest_entitlements(
+    State(state): State<AppState>,
+    Path(profile_id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Option<GuestRights>>, ApiError> {
+    reject_nonempty_body(&body)?;
+    Ok(Json(
+        state
+            .backend
+            .guest_entitlements(parse_profile_id(&profile_id)?)
+            .await,
+    ))
+}
+
+#[test]
+fn guest_contract() {
+    for source in [
+        "https://example.invalid/SyntheticTest001",
+        "https://sub.terrievless.shop/short",
+        "https://sub.terrievless.shop/SyntheticTest001?extra",
+        "https://sub.terrievless.shop/../SyntheticTest001",
+    ] {
+        assert!(guest_digest(source).is_none());
+    }
+    assert!(guest_digest("https://sub.terrievless.shop/SyntheticTest001").is_some());
+    for (name, count) in [
+        ("lite", 1),
+        ("premium", 2),
+        ("family", 2),
+        ("premium_pro", 4),
+        ("family_pro", 4),
+    ] {
+        let mut grant = GuestRights {
+            status: "active".into(),
+            plan: name.into(),
+            allowed_modes: ["auto", "speed", "youtube", "availability"][..count]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            ttl_seconds: 60,
+        };
+        assert!(grant.valid());
+        grant.ttl_seconds = 61;
+        assert!(!grant.valid());
+        grant.ttl_seconds = 60;
+        grant.allowed_modes.pop();
+        assert!(!grant.valid());
+    }
 }
 
 async fn import_subscription(
@@ -5840,6 +5956,23 @@ where
             Ok(_) if resume.is_some() => Ok(self.current_status().await),
             result => result,
         }
+    }
+
+    async fn guest_entitlements(&self, id: ProfileId) -> Option<GuestRights> {
+        let read = || {
+            if self.store.active_id().as_ref() != Some(&id) {
+                return None;
+            }
+            let (_, profile) = run_blocking(|| self.store.profile_snapshot(&id)).ok()?;
+            guest_digest(profile.subscription_source_url()?)
+        };
+        let proof = {
+            let _guard = self.operation.lock().await;
+            read()?
+        };
+        let rights = fetch_guest_rights(proof).await?;
+        let _guard = self.operation.lock().await;
+        (read()? == proof).then_some(rights)
     }
 
     async fn match_subscription_source(
