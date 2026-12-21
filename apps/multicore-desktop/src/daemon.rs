@@ -640,6 +640,10 @@ pub trait DaemonClient: Send + Sync {
     /// POST /v1/subscriptions/import with `{ "url": "…" }`.
     fn import_subscription(&self, url: &str) -> Result<DaemonStatus, DaemonError>;
 
+    fn guest_entitlements(&self, _profile: &str) -> Option<GuestRights> {
+        None
+    }
+
     fn match_subscription_source(&self, _source: &str) -> Result<Option<String>, DaemonError> {
         Err(DaemonError::new("Subscription source lookup unavailable."))
     }
@@ -1312,6 +1316,18 @@ impl DaemonClient for HttpDaemonClient {
                 .timeout(self.subscription_mutation_timeout)
                 .json(&ImportRequest { url }),
         )
+    }
+
+    fn guest_entitlements(&self, profile: &str) -> Option<GuestRights> {
+        let endpoint = self
+            .endpoint_with_segment("/v1/subscriptions/", profile, Some("entitlements"))
+            .ok()?;
+        self.send_profile_json(
+            self.http.post(endpoint).timeout(Duration::from_secs(7)),
+            1024,
+        )
+        .ok()
+        .flatten()
     }
 
     fn match_subscription_source(&self, source: &str) -> Result<Option<String>, DaemonError> {
@@ -2875,6 +2891,20 @@ mod http_tests {
     }
 
     #[test]
+    fn guest_profile_request_keeps_proof_inside_daemon() {
+        let body = r#"{"status":"active","plan":"family_pro","ttl_seconds":60,"allowed_modes":["auto","speed","youtube","availability"]}"#;
+        let (base, server) = start_selection_server("200 OK", body);
+        let client = HttpDaemonClient::new(base, "profile-token").unwrap();
+        let rights = client.guest_entitlements("profile/a").unwrap();
+        assert_eq!(rights.plan, "family_pro");
+        assert_profile_request(
+            &server.join().unwrap(),
+            "POST /v1/subscriptions/profile%2Fa/entitlements",
+            "profile-token",
+        );
+    }
+
+    #[test]
     fn profile_requests_use_exact_methods_auth_and_one_percent_encoded_id_segment() {
         let id = "opaque/profile ?#%";
         let encoded = "opaque%2Fprofile%20%3F%23%25";
@@ -3541,4 +3571,11 @@ mod english_tests {
             Some("Отключитесь перед изменением подписки.")
         );
     }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GuestRights {
+    pub status: String,
+    pub plan: String,
+    pub ttl_seconds: u64,
 }
