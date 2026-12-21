@@ -3869,6 +3869,11 @@ fn wire_account(
     let subscription_check_failures = Rc::new(Cell::new(0_u8));
     let mut previous_phase = String::new();
     let mut previous_plan = view_model::ModePlan::Unknown;
+    let mut guest_due = Instant::now();
+    let mut guest_ticket = None;
+    let mut guest_pending = false;
+    let (guest_tx, guest_rx) =
+        std::sync::mpsc::channel::<(_, Instant, Option<daemon::GuestRights>)>();
     timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -4065,6 +4070,47 @@ fn wire_account(
                         );
                     }
                 }
+            }
+        }
+        let authenticated = ui.get_account_authenticated();
+        while let Ok((ticket, started, result)) = guest_rx.try_recv() {
+            guest_pending = false;
+            let mut vm = model.lock().expect("view model lock");
+            if authenticated || vm.subscription_ticket().as_ref() != Some(&ticket) {
+                continue;
+            }
+            let (status, plan, ttl) = match &result {
+                Some(r) => (
+                    r.status.as_str(),
+                    r.plan.as_str(),
+                    Duration::from_secs(r.ttl_seconds.min(60)).saturating_sub(started.elapsed()),
+                ),
+                None => ("unverified", "", Duration::ZERO),
+            };
+            let granted = vm.accept_subscription_proof(ticket, status, plan, ttl);
+            guest_ticket = vm.subscription_ticket();
+            guest_due = Instant::now()
+                + if granted {
+                    ttl.saturating_sub(Duration::from_secs(5))
+                        .max(Duration::from_secs(2))
+                } else {
+                    Duration::from_secs(30)
+                };
+            permissions_changed = true;
+        }
+        if !authenticated && !guest_pending {
+            let vm = model.lock().expect("view model lock");
+            if let Some(ticket) = vm.subscription_ticket()
+                && (guest_ticket.as_ref() != Some(&ticket) || Instant::now() >= guest_due)
+            {
+                let client = vm.daemon_client();
+                let tx = guest_tx.clone();
+                guest_pending = true;
+                std::thread::spawn(move || {
+                    let started = Instant::now();
+                    let rights = client.guest_entitlements(&ticket.profile);
+                    let _ = tx.send((ticket, started, rights));
+                });
             }
         }
         let current_plan = model.lock().expect("view model lock").mode_plan();

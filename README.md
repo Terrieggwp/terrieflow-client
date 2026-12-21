@@ -48,7 +48,7 @@ TerrieFlow Client — настольный клиент для подключе�
 ```powershell
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.0.2
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-release-workflow-contract.ps1 -ExpectedVersion 1.0.3
 ```
 
 Архитектура и границы привилегий описаны в [docs/architecture.md](docs/architecture.md), пользовательский поток — в [docs/how-it-works.md](docs/how-it-works.md).

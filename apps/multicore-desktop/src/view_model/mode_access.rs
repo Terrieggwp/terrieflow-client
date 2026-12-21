@@ -120,10 +120,10 @@ impl SourceProof {
 }
 
 // Independent proof has no persistence. Never populate this from profile-title,
-// a route, or a cached account plan. The provider contract is pending approval.
+// a route, or a cached account plan.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct SubscriptionTicket {
-    profile: String,
+pub(crate) struct SubscriptionTicket {
+    pub(crate) profile: String,
     epoch: u64,
     generation: u64,
     updated: u64,
@@ -177,7 +177,7 @@ impl DesktopViewModel {
         r.subscription_generation = r.subscription_generation.wrapping_add(1);
     }
 
-    pub(super) fn subscription_ticket(&self) -> Option<SubscriptionTicket> {
+    pub(crate) fn subscription_ticket(&self) -> Option<SubscriptionTicket> {
         Some(SubscriptionTicket {
             profile: self.active_profile_id.clone()?,
             epoch: self.profile_epoch,
@@ -187,9 +187,7 @@ impl DesktopViewModel {
     }
 
     // Only a trusted, subscription-scoped response can complete this lookup.
-    // Until such a transport exists, only tests supply verified evidence.
-    #[allow(dead_code)] // No trusted guest transport in the current API.
-    pub(super) fn accept_subscription_proof(
+    pub(crate) fn accept_subscription_proof(
         &mut self,
         ticket: SubscriptionTicket,
         status: &str,
@@ -309,7 +307,9 @@ impl DesktopViewModel {
         let r = &self.mode_rights;
         let matched = r.profile.is_some() && self.active_profile_id == r.profile;
         let effective = self.mode_plan();
-        let reason = if !r.authenticated {
+        let reason = if !r.authenticated && self.subscription_plan().is_some() {
+            "subscription-confirmed"
+        } else if !r.authenticated {
             "subscription-unverified"
         } else if r.plan == ModePlan::Checking {
             "checking"
