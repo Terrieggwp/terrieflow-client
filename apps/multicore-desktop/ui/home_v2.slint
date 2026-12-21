@@ -31,7 +31,7 @@ export global HomeModeLabels {
     public pure function reason(access: string) -> string {
         return access == "Premium" ? @tr("Доступно начиная с тарифа Premium")
             : access == "Pro" ? @tr("Доступно пользователям Pro-тарифов")
-            : access == "unknown" ? @tr("Доступ не подтверждён. Обновите данные аккаунта.")
+            : access == "unknown" ? @tr("Не удалось определить доступные режимы по подписке.")
             : access == "checking" ? @tr("Проверяем доступ…")
             : @tr("Временно недоступен");
     }

@@ -523,7 +523,7 @@ fn extract_verified_bundle_checked(
             "extraction destination already exists".into(),
         ));
     }
-    fs::create_dir(destination)?;
+    fs::create_dir(destination).map_err(|e| file_failure("stage-create", e))?;
     let result = extract_verified_bundle_inner(archive_path, destination, max_expanded_bytes, arch);
     if result.is_err() {
         let _ = fs::remove_dir_all(destination);
@@ -622,18 +622,20 @@ fn extract_verified_bundle_inner(
         let name = safe_archive_name(entry.name())?;
         let output_path = destination.join(Path::new(&name));
         if entry.is_dir() {
-            fs::create_dir_all(&output_path)?;
+            fs::create_dir_all(&output_path).map_err(|e| file_failure("stage-directory", e))?;
             continue;
         }
         if let Some(parent) = output_path.parent() {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent).map_err(|e| file_failure("stage-parent", e))?;
         }
-        let mut output = File::create(&output_path)?;
+        let mut output = File::create(&output_path).map_err(|e| file_failure("stage-file", e))?;
         let mut digest = Sha256::new();
         let mut written = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
         loop {
-            let read = entry.read(&mut buffer)?;
+            let read = entry
+                .read(&mut buffer)
+                .map_err(|e| file_failure("stage-read", e))?;
             if read == 0 {
                 break;
             }
@@ -646,7 +648,9 @@ fn extract_verified_bundle_inner(
                 ));
             }
             digest.update(&buffer[..read]);
-            output.write_all(&buffer[..read])?;
+            output
+                .write_all(&buffer[..read])
+                .map_err(|e| file_failure("stage-write", e))?;
         }
         output.flush()?;
         if written != entry.size() {
@@ -915,21 +919,68 @@ fn validate_swap_paths(target: &Path, staged: &Path, backup: &Path) -> Result<()
     Ok(())
 }
 
+// Keep OS diagnostics independent of the localized OS message and any
+// paths or archive entry names that may be present in its display text.
+#[derive(Debug, Error)]
+#[error("operation={operation} os_code={code:?} rollback={rollback}: {source}")]
+pub struct FileFailure {
+    pub operation: &'static str,
+    pub code: Option<i32>,
+    pub rollback: &'static str,
+    pub rollback_code: Option<i32>,
+    #[source]
+    source: std::io::Error,
+}
+
+fn file_failure(operation: &'static str, source: std::io::Error) -> std::io::Error {
+    swap_failure(operation, source, "not-needed", None)
+}
+
+fn swap_failure(
+    operation: &'static str,
+    source: std::io::Error,
+    rollback: &'static str,
+    rollback_code: Option<i32>,
+) -> std::io::Error {
+    std::io::Error::new(
+        source.kind(),
+        FileFailure {
+            operation,
+            code: source.raw_os_error(),
+            rollback,
+            rollback_code,
+            source,
+        },
+    )
+}
+
 fn transactional_swap_with(
     target: &Path,
     staged: &Path,
     backup: &Path,
     mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    rename(target, backup)?;
+    rename(target, backup).map_err(|e| file_failure("backup-current", e))?;
     if let Err(publish_error) = rename(staged, target) {
         if let Err(rollback_error) = rename(backup, target) {
-            return Err(std::io::Error::other(format!(
-                "publication failed ({publish_error}); rollback failed ({rollback_error});                  previous version preserved at {}",
-                backup.display()
-            )));
+            let failure = FileFailure {
+                operation: "publish-stage",
+                code: publish_error.raw_os_error(),
+                rollback: "failed",
+                rollback_code: rollback_error.raw_os_error(),
+                source: std::io::Error::other(format!(
+                    "publication failed ({publish_error}); rollback failed ({rollback_error}); previous version preserved at {}",
+                    backup.display()
+                )),
+            };
+            return Err(std::io::Error::other(failure));
         }
-        return Err(publish_error);
+        return Err(swap_failure(
+            "publish-stage",
+            publish_error,
+            "restored",
+            None,
+        ));
     }
     Ok(())
 }
@@ -947,6 +998,37 @@ mod publication_tests {
     use std::fs;
     use std::io;
     use tempfile::TempDir;
+
+    #[test]
+    fn update_denial_distinguishes_backup_publish_and_rollback() {
+        let path = std::path::Path::new("fixture");
+        for (blocked, op, outcome) in [
+            (1, "backup-current", "not-needed"),
+            (2, "publish-stage", "restored"),
+            (3, "publish-stage", "failed"),
+        ] {
+            let mut n = 0;
+            let err = transactional_swap_with(path, path, path, |_, _| {
+                n += 1;
+                if n == blocked || (blocked == 3 && n == 2) {
+                    Err(io::Error::from_raw_os_error(5))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+            let detail = err
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<super::FileFailure>()
+                .unwrap();
+            assert_eq!(
+                (detail.operation, detail.code, detail.rollback),
+                (op, Some(5), outcome)
+            );
+            assert_eq!(detail.rollback_code, (blocked == 3).then_some(5));
+        }
+    }
 
     #[test]
     fn requested_expanded_limit_never_exceeds_global_ceiling() {

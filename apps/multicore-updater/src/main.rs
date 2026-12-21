@@ -114,6 +114,73 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<ApplyRequest, St
     })
 }
 
+#[cfg(windows)]
+fn elevated() -> Option<bool> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut bytes = 0;
+    // SAFETY: this queries only our own process token, with a matching buffer.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut handle) == 0 {
+            return None;
+        }
+        let ok = GetTokenInformation(
+            handle,
+            TokenElevation,
+            (&raw mut info).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut bytes,
+        );
+        CloseHandle(handle);
+        (ok != 0).then_some(info.TokenIsElevated != 0)
+    }
+}
+
+#[cfg(not(windows))]
+fn elevated() -> Option<bool> {
+    None
+}
+
+fn report_failure(request: &ApplyRequest, error: &(dyn std::error::Error + 'static)) {
+    let io = error.downcast_ref::<io::Error>().or_else(|| {
+        match error.downcast_ref::<multicore_release::UpdateError>() {
+            Some(multicore_release::UpdateError::Io(e)) => Some(e),
+            _ => None,
+        }
+    });
+    let detail = io.and_then(|e| {
+        e.get_ref()?
+            .downcast_ref::<multicore_release::FileFailure>()
+    });
+    let code = detail.and_then(|d| d.code).or_else(|| io?.raw_os_error());
+    if let Some(d) = detail {
+        write_log(
+            request,
+            &format!(
+                "result=failed operation={} win32={code:?} rollback={} rollback_win32={:?}",
+                d.operation, d.rollback, d.rollback_code
+            ),
+        );
+    } else {
+        write_log(request, &format!("result=failed win32={code:?}"));
+    }
+    let message = if detail.is_some_and(|d| d.rollback == "failed") {
+        "Не удалось восстановить программу. Сохраните журнал и восстановите установку TerrieFlow."
+            .to_owned()
+    } else if code == Some(5) {
+        "Windows отказала в доступе. Проверьте установку TerrieFlow и повторите обновление."
+            .to_owned()
+    } else {
+        error.to_string()
+    };
+    write_result(request, false, &message);
+}
+
 fn main() -> ExitCode {
     let request = match parse_args(std::env::args()) {
         Ok(request) => request,
@@ -122,12 +189,28 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let route = if request.service.is_some() {
+        "service"
+    } else {
+        "local"
+    };
+    write_log(
+        &request,
+        &format!("updater={route} elevated={:?} operation=verify", elevated()),
+    );
     match apply_update(&request) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            write_log(&request, &format!("failed: {error}"));
-            write_result(&request, false, &error.to_string());
-            let _ = relaunch_current_client(&request);
+            report_failure(&request, error.as_ref());
+            if let Err(e) = relaunch_current_client(&request) {
+                write_log(
+                    &request,
+                    &format!(
+                        "operation=relaunch result=failed win32={:?}",
+                        e.raw_os_error()
+                    ),
+                );
+            }
             ExitCode::FAILURE
         }
     }
@@ -142,8 +225,10 @@ fn apply_update(request: &ApplyRequest) -> Result<(), Box<dyn std::error::Error>
         request.expected_size,
         &request.expected_sha256,
     )?;
+    write_log(request, "operation=wait-exit");
     wait_for_process_exit(request.wait_pid, WAIT_TIMEOUT_MS)?;
 
+    write_log(request, "operation=resolve-current");
     let target = request.target.canonicalize()?;
     // The daemon and the elevated core host (with its cores) run from the
     // install directory and may outlive the desktop briefly.
@@ -154,6 +239,7 @@ fn apply_update(request: &ApplyRequest) -> Result<(), Box<dyn std::error::Error>
             &format!("processes still running from the install directory: {lingering:?}"),
         );
     }
+    write_log(request, "operation=reverify");
     verify_archive_file(
         &request.archive,
         request.expected_size,
@@ -169,7 +255,9 @@ fn apply_update(request: &ApplyRequest) -> Result<(), Box<dyn std::error::Error>
         return Err("update staging paths already exist".into());
     }
 
+    write_log(request, "operation=extract");
     extract_verified_bundle(&request.archive, &staged)?;
+    write_log(request, "operation=swap");
     if let Err(error) = transactional_swap(&target, &staged, &backup) {
         let _ = remove_scoped_directory(&staged, STAGE_PREFIX);
         if backup.exists() {
@@ -192,10 +280,18 @@ fn apply_update(request: &ApplyRequest) -> Result<(), Box<dyn std::error::Error>
     let version = request.version.to_string();
     // The new service must be running before the new daemon looks for it.
     start_service(request);
+    write_log(request, "operation=launch");
     let outcome = launch_and_finalize(
         &target,
         &backup,
-        |executable| launch_client(request, executable, &target),
+        |executable| {
+            launch_client(request, executable, &target).inspect_err(|err| {
+                write_log(
+                    request,
+                    &format!("operation=launch win32={:?}", err.raw_os_error()),
+                );
+            })
+        },
         || {
             as_user(request, || {
                 marker
@@ -211,6 +307,14 @@ fn apply_update(request: &ApplyRequest) -> Result<(), Box<dyn std::error::Error>
         || stop_service(request, &target),
     );
     if outcome.is_err() {
+        write_log(
+            request,
+            if backup.exists() {
+                "operation=launch rollback=failed"
+            } else {
+                "operation=launch rollback=restored"
+            },
+        );
         // Rolled back to the previous version (or left as is): bring its service back.
         start_service(request);
     }
@@ -398,7 +502,16 @@ fn client_launch_paths(executable: &Path, directory: &Path) -> (PathBuf, PathBuf
 #[cfg(windows)]
 fn start_service(request: &ApplyRequest) {
     if request.service.is_some() {
-        let _ = session::start_service();
+        match session::start_service() {
+            Ok(()) => write_log(request, "operation=start-service result=ok"),
+            Err(e) => write_log(
+                request,
+                &format!(
+                    "operation=start-service result=failed win32={:?}",
+                    e.raw_os_error()
+                ),
+            ),
+        }
     }
 }
 

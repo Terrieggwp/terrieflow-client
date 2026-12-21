@@ -2532,8 +2532,8 @@ msgstr "Protected"
 msgid "Доступно начиная с тарифа Premium"
 msgstr "Available with Premium or higher"
 
-msgid "Доступ не подтверждён. Обновите данные аккаунта."
-msgstr "Access unconfirmed. Refresh your account."
+msgid "Не удалось определить доступные режимы по подписке."
+msgstr "Could not determine modes for this subscription."
 
 msgid "Проверяем доступ…"
 msgstr "Checking access…"
@@ -2546,3 +2546,15 @@ msgstr "Mode unavailable"
 
 msgid "Доступ не подтверждён"
 msgstr "Access unconfirmed"
+
+msgid "Проверьте установку службы TerrieFlow и повторите обновление."
+msgstr "Check the TerrieFlow service installation and retry the update."
+
+msgid "Не удалось проверить тип установки TerrieFlow. Повторите проверку."
+msgstr "Could not verify the TerrieFlow installation type. Try again."
+
+msgid "Установка TerrieFlow изменилась. Повторите обновление."
+msgstr "The TerrieFlow installation changed. Retry the update."
+
+msgid "Повторите обновление. Если ошибка повторится, проверьте службу TerrieFlow."
+msgstr "Retry the update. If the error persists, check the TerrieFlow service."

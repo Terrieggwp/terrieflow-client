@@ -1,4 +1,4 @@
-//! Connection permissions belong to the imported cabinet profile, never to a label,
+//! Connection permissions belong to the active subscription, never to a label,
 //! a measured latency, or whichever profile happens to be active at login.
 use super::{DesktopViewModel, UiState, home_mode_alias, safe_profile_id};
 use std::time::{Duration, Instant};
@@ -119,8 +119,26 @@ impl SourceProof {
     }
 }
 
+// Independent proof has no persistence. Never populate this from profile-title,
+// a route, or a cached account plan. The provider contract is pending approval.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct SubscriptionTicket {
+    profile: String,
+    epoch: u64,
+    generation: u64,
+    updated: u64,
+}
+
+struct SubscriptionGrant {
+    ticket: SubscriptionTicket,
+    plan: ModePlan,
+    until: Instant,
+}
+
 #[derive(Default)]
 pub(super) struct ModeRights {
+    subscription: Option<SubscriptionGrant>,
+    subscription_generation: u64,
     pub(super) profile: Option<String>,
     // If the saved choice was rejected, do not connect to a different
     // default behind the user's back. An explicit valid selection clears it.
@@ -153,12 +171,75 @@ impl DesktopViewModel {
         self.mode_rights.until = Some(Instant::now() + Duration::from_secs(300));
     }
 
+    pub(super) fn invalidate_subscription_grant(&mut self) {
+        let r = &mut self.mode_rights;
+        r.subscription = None;
+        r.subscription_generation = r.subscription_generation.wrapping_add(1);
+    }
+
+    pub(super) fn subscription_ticket(&self) -> Option<SubscriptionTicket> {
+        Some(SubscriptionTicket {
+            profile: self.active_profile_id.clone()?,
+            epoch: self.profile_epoch,
+            generation: self.mode_rights.subscription_generation,
+            updated: self.subscription.as_ref()?.updated_at_unix,
+        })
+    }
+
+    // Only a trusted, subscription-scoped response can complete this lookup.
+    // Until such a transport exists, only tests supply verified evidence.
+    #[allow(dead_code)] // No trusted guest transport in the current API.
+    pub(super) fn accept_subscription_proof(
+        &mut self,
+        ticket: SubscriptionTicket,
+        status: &str,
+        plan: &str,
+        ttl: Duration,
+    ) -> bool {
+        if self.subscription_ticket().as_ref() != Some(&ticket) {
+            return false;
+        }
+        self.invalidate_subscription_grant();
+        let plan = match status {
+            "disabled" | "expired" => ModePlan::Expired,
+            "active" => match plan {
+                "lite" => ModePlan::Lite,
+                "premium" | "family" => ModePlan::Standard,
+                "premium_pro" | "family_pro" => ModePlan::Pro,
+                _ => ModePlan::Unknown,
+            },
+            _ => ModePlan::Unknown,
+        };
+        if ttl.is_zero() || plan == ModePlan::Unknown {
+            return false;
+        }
+        self.mode_rights.subscription = Some(SubscriptionGrant {
+            ticket: SubscriptionTicket {
+                generation: self.mode_rights.subscription_generation,
+                ..ticket
+            },
+            plan,
+            until: Instant::now() + ttl.min(Duration::from_secs(300)),
+        });
+        true
+    }
+
+    fn subscription_plan(&self) -> Option<ModePlan> {
+        let grant = self.mode_rights.subscription.as_ref()?;
+        (Instant::now() < grant.until && self.subscription_ticket()? == grant.ticket)
+            .then_some(grant.plan)
+    }
+
     pub(crate) fn set_mode_authenticated(&mut self, authenticated: bool) {
+        if self.mode_rights.authenticated != authenticated {
+            self.invalidate_subscription_grant();
+        }
         if !authenticated {
             let rights = &mut self.mode_rights;
             *rights = ModeRights {
                 generation: rights.generation.wrapping_add(1),
                 rejected_restore: rights.rejected_restore,
+                subscription_generation: rights.subscription_generation.wrapping_add(1),
                 ..Default::default()
             };
         }
@@ -229,7 +310,7 @@ impl DesktopViewModel {
         let matched = r.profile.is_some() && self.active_profile_id == r.profile;
         let effective = self.mode_plan();
         let reason = if !r.authenticated {
-            "unauthenticated"
+            "subscription-unverified"
         } else if r.plan == ModePlan::Checking {
             "checking"
         } else if !r.known {
@@ -280,6 +361,16 @@ impl DesktopViewModel {
     }
 
     pub(crate) fn mode_plan(&self) -> ModePlan {
+        let rights = &self.mode_rights;
+        // A linked account's revocation, expired proof or pending recheck
+        // cannot be overridden by an independent cached grant.
+        if rights.profile.is_some() && rights.profile == self.active_profile_id {
+            return self.account_plan();
+        }
+        self.subscription_plan().unwrap_or_default()
+    }
+
+    fn account_plan(&self) -> ModePlan {
         let rights = &self.mode_rights;
         if rights.profile.is_none() || rights.profile != self.active_profile_id {
             return ModePlan::Unknown;

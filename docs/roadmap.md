@@ -18,7 +18,8 @@
 ## After first publication
 
 - Verify anonymous downloads and release metadata before a separate update hint PR.
-- Test real 1.0.0 to 1.0.1 migration only after a separately approved subsequent release.
+- Validate the service update from the 1.0.1 Local Hotfix and the original public
+  1.0.1 separately before changing the version hint for 1.0.2.
 
 ## After beta
 

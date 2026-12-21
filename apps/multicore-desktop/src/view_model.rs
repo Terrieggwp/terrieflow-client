@@ -1726,6 +1726,7 @@ impl DesktopViewModel {
     }
 
     fn advance_profile_epoch(&mut self) {
+        self.invalidate_subscription_grant();
         self.profile_epoch = self.profile_epoch.wrapping_add(1);
         if self
             .active_mutation
@@ -1993,6 +1994,7 @@ impl DesktopViewModel {
             return false;
         }
         let succeeded = result.is_ok();
+        self.invalidate_subscription_grant();
         match result {
             Ok(status) => {
                 self.state = self.apply_daemon_status(status);
@@ -7948,6 +7950,131 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn guest_model() -> DesktopViewModel {
+        let mut m = model_with_profiles();
+        m.subscription = Some(DaemonSubscriptionInfo {
+            updated_at_unix: 42,
+            refresh_available: true,
+            ..Default::default()
+        });
+        m
+    }
+
+    #[test]
+    fn guest_five_verified_plans_use_the_same_access_as_cabinet() {
+        for (plan, name) in [
+            ("lite", "Lite"),
+            ("premium", "Premium"),
+            ("family", "Family"),
+            ("premium_pro", "Premium Pro"),
+            ("family_pro", "Family Pro"),
+        ] {
+            let mut m = guest_model();
+            assert!(m.accept_subscription_proof(
+                m.subscription_ticket().unwrap(),
+                "active",
+                plan,
+                std::time::Duration::from_secs(60)
+            ));
+            let expected = ModePlan::confirmed("active", name);
+            assert_eq!(m.mode_plan(), expected);
+            for i in 0..4 {
+                assert_eq!(m.mode_plan().access(i, true), expected.access(i, true));
+            }
+            assert!(m.mode_plan().allows_catalog_label("Финляндия"));
+            assert_eq!(m.catalog_presentation().mode_plan, expected);
+        }
+    }
+
+    #[test]
+    fn guest_logout_switch_and_late_proof_never_share_paid_rights() {
+        let mut m = guest_model();
+        let ttl = std::time::Duration::from_secs(60);
+        let late = m.subscription_ticket().unwrap();
+        m.set_mode_authenticated(true);
+        m.record_mode_access(&cabinet_access("Family Pro"));
+        m.finish_mode_lookup(
+            m.mode_lookup_ticket().unwrap(),
+            Ok(Some("profile-b".into())),
+        );
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        m.bind_account_profile(Some("profile-a"));
+        assert_eq!(m.mode_plan(), ModePlan::Pro);
+        m.set_mode_authenticated(false);
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(!m.accept_subscription_proof(late, "active", "family_pro", ttl));
+        assert!(m.accept_subscription_proof(
+            m.subscription_ticket().unwrap(),
+            "active",
+            "premium_pro",
+            ttl
+        ));
+        let old = m.subscription_ticket().unwrap();
+        m.advance_profile_epoch();
+        m.active_profile_id = Some("profile-b".into());
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(m.accept_subscription_proof(
+            m.subscription_ticket().unwrap(),
+            "active",
+            "lite",
+            ttl
+        ));
+        assert!(!m.accept_subscription_proof(old, "active", "family_pro", ttl));
+        assert_eq!(m.mode_plan().access(1, true), ModeAccess::RequiresPremium);
+    }
+
+    #[test]
+    fn guest_unverified_expired_refresh_restart_and_revocation() {
+        let mut m = guest_model();
+        let ttl = std::time::Duration::from_secs(60);
+        assert_eq!(m.mode_plan().access(1, true), ModeAccess::Unknown);
+        assert_eq!(m.mode_plan().access(0, true), ModeAccess::Available);
+        assert!(m.accept_subscription_proof(
+            m.subscription_ticket().unwrap(),
+            "expired",
+            "family_pro",
+            ttl
+        ));
+        assert_eq!(m.mode_plan(), ModePlan::Expired);
+        for (status, plan, lifetime) in [
+            ("grace", "family_pro", ttl),
+            ("active", "other", ttl),
+            ("active", "premium_pro", std::time::Duration::ZERO),
+        ] {
+            assert!(!m.accept_subscription_proof(
+                m.subscription_ticket().unwrap(),
+                status,
+                plan,
+                lifetime
+            ));
+            assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        }
+        assert!(m.accept_subscription_proof(
+            m.subscription_ticket().unwrap(),
+            "active",
+            "premium",
+            ttl
+        ));
+        let old = m.subscription_ticket().unwrap();
+        let refresh = m.begin_subscription_refresh().unwrap();
+        let status = DaemonStatus {
+            state: "ready".into(),
+            active_profile_id: m.active_profile_id.clone(),
+            subscription: m.subscription.clone(),
+            ..Default::default()
+        };
+        m.finish_subscription_refresh(refresh, Ok(status));
+        assert_eq!(m.mode_plan(), ModePlan::Unknown);
+        assert!(!m.accept_subscription_proof(old, "active", "premium_pro", ttl));
+        assert!(m.accept_subscription_proof(
+            m.subscription_ticket().unwrap(),
+            "active",
+            "lite",
+            ttl
+        ));
+        assert_eq!(guest_model().mode_plan(), ModePlan::Unknown);
     }
 
     #[test]

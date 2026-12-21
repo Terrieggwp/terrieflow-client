@@ -24,7 +24,7 @@ class Fixture {
         string pid = System.Diagnostics.Process.GetCurrentProcess().Id.ToString();
         File.WriteAllText(Path.Combine(root, "started.tmp"), pid);
         File.Move(Path.Combine(root, "started.tmp"), Path.Combine(root, "launched-VERSION"));
-        if (Assembly.GetExecutingAssembly().GetName().Version.ToString(3) == "1.0.1" && !File.Exists(Path.Combine(root, "crash"))) {
+        if (Assembly.GetExecutingAssembly().GetName().Version.ToString(3) == "1.0.2" && !File.Exists(Path.Combine(root, "crash"))) {
             File.WriteAllText(Path.Combine(root, "started-ok"), "VERSION");
         }
         return 0;
@@ -69,13 +69,13 @@ def test_update(helper):
         for key in state:
             (local / key).write_text(key)
         env = dict(os.environ, TF_FIXTURE=str(root), LOCALAPPDATA=str(local))
-        for version in ("1.0.0", "1.0.1"):
+        for version in ("1.0.1", "1.0.2"):
             source = root / "fixture.cs"
             source.write_text(CLIENT.replace("VERSION", version))
             subprocess.run([compiler, "/nologo", "/platform:x64", "/target:winexe",
                             "/out:" + str(root / (version + ".exe")), source], check=True)
-        old = (root / "1.0.0.exe").read_bytes()
-        new = (root / "1.0.1.exe").read_bytes()
+        old = (root / "1.0.1.exe").read_bytes()
+        new = (root / "1.0.2.exe").read_bytes()
         client.write_bytes(old)
         (current / "SHA256SUMS.txt").write_text(f"{digest(old)} *TerrieFlow.exe\n")
         files = {name: new for name in (
@@ -102,7 +102,7 @@ def test_update(helper):
                 crash.unlink(missing_ok=True)
             result = subprocess.run([
                 helper, "--wait-pid", "4294967295", "--archive", archive, "--target", current,
-                "--size", str(archive.stat().st_size), "--version", "1.0.1",
+                "--size", str(archive.stat().st_size), "--version", "1.0.2",
                 "--sha256", "0" * 64 if scenario == "corrupt" else expected,
             ], cwd=root, env=env, timeout=100, creationflags=subprocess.CREATE_NO_WINDOW)
             if result.returncode:
@@ -113,19 +113,19 @@ def test_update(helper):
             ok = scenario == "success"
             require(result.returncode == (0 if ok else 1), f"{scenario}: exit {result.returncode}")
             require(client.read_bytes() == (new if ok else old), f"{scenario}: wrong client")
-            marker = root / ("launched-1.0.1" if ok else "launched-1.0.0")
+            marker = root / ("launched-1.0.2" if ok else "launched-1.0.1")
             for _ in range(100):
                 if marker.exists():
                     break
                 time.sleep(0.05)
             require(marker.exists(), f"{scenario}: missing relaunch")
             wait_for_exit(marker)
-            require((root / "launched-1.0.1").exists() == (scenario != "corrupt"),
+            require((root / "launched-1.0.2").exists() == (scenario != "corrupt"),
                     f"{scenario}: unexpected new client launch state")
             require(all((local / key).read_text() == key for key in state), "user data changed")
             if ok:
                 require(not list(current.parent.glob(".multicore-previous-*")), "stale backup")
-            print("PASS: synthetic 1.0.0 -> 1.0.1:", scenario)
+            print("PASS: synthetic 1.0.1 -> 1.0.2:", scenario)
 
 
 if __name__ == "__main__":

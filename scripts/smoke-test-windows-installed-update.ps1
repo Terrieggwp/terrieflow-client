@@ -437,7 +437,7 @@ public static class MultiCoreSmokeClient
         [Environment]::SetEnvironmentVariable('LOCALAPPDATA', $testLocalAppData, 'Process')
         # The updater keeps its state beside the archive; the stand-in client confirms there.
         [Environment]::SetEnvironmentVariable('MULTICORE_SMOKE_CONFIRM_DIR', (Split-Path -Parent $archive), 'Process')
-        [Environment]::SetEnvironmentVariable('MULTICORE_SMOKE_CONFIRM_VERSION', '1.0.1', 'Process')
+        [Environment]::SetEnvironmentVariable('MULTICORE_SMOKE_CONFIRM_VERSION', '1.0.2', 'Process')
         $apply = Start-Process -FilePath $helper `
             -ArgumentList @(
                 '--wait-pid', '4294967295',
@@ -445,7 +445,7 @@ public static class MultiCoreSmokeClient
                 '--target', (ConvertTo-NativeQuotedArgument $current),
                 '--size', [string]$archiveSize,
                 '--sha256', $archiveHash,
-                '--version', '1.0.1') `
+                '--version', '1.0.2') `
             -RedirectStandardOutput $updaterStdout `
             -RedirectStandardError $updaterStderr `
             -Wait -PassThru -WindowStyle Hidden
